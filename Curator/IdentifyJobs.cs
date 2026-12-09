@@ -107,6 +107,12 @@ public class MetadataEdits
 
     /// <summary>Image type (Primary, Backdrop, Logo, Thumb, Banner) -> URL to download. A type left out keeps its image.</summary>
     [JsonPropertyName("images")] public Dictionary<string, string> Images { get; set; } = new();
+
+    /// <summary>True (the default in the edit window): no cast or crew, and the Cast field locked so refreshes don't add any.</summary>
+    [JsonPropertyName("clearCast")] public bool ClearCast { get; set; }
+
+    /// <summary>Image types to remove ("No image"); every backdrop for Backdrop.</summary>
+    [JsonPropertyName("removeImages")] public string[] RemoveImages { get; set; } = Array.Empty<string>();
 }
 
 public class IdentifyJob : ICuratorJob
@@ -344,7 +350,7 @@ public static class IdentifyQueue
             logger.LogInformation("Curator: applying {Match} to {Name} (only from {Source})", it.Match, item.Name, it.Result.SearchProviderName);
             item.ProviderIds = new Dictionary<string, string>(it.Edits?.ProviderIds is { Count: > 0 } ids ? ids : it.Result.ProviderIds);
             var single = it.Edits != null
-                ? await ApplyEdits(item, it.Edits, providers, logger, true, ct).ConfigureAwait(false)
+                ? await ApplyEdits(item, it.Edits, providers, library, logger, true, ct).ConfigureAwait(false)
                 : await ApplyFromPickedSource(item, it.Result, providers, library, logger, ct).ConfigureAwait(false);
             if (single)
             {
@@ -382,7 +388,7 @@ public static class IdentifyQueue
             item = library.GetItemById(id) ?? item;
             if (it.Edits != null)
             {
-                await ApplyEdits(item, it.Edits, providers, logger, false, ct).ConfigureAwait(false); // the show's refresh can't win over your edits
+                await ApplyEdits(item, it.Edits, providers, library, logger, false, ct).ConfigureAwait(false); // the show's refresh can't win over your edits
             }
             else
             {
@@ -563,7 +569,7 @@ public static class IdentifyQueue
     /// The Metadata Fetcher's edits written onto the item (and, the first time, its picked images downloaded). Also run
     /// again after a show's season / episode refresh, so nothing from that refresh replaces what you typed.
     /// </summary>
-    private static async Task<bool> ApplyEdits(BaseItem item, MetadataEdits e, IProviderManager providers, ILogger logger, bool images, CancellationToken ct)
+    private static async Task<bool> ApplyEdits(BaseItem item, MetadataEdits e, IProviderManager providers, ILibraryManager library, ILogger logger, bool images, CancellationToken ct)
     {
         static string? Clean(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
         static DateTime? Date(string? s) => DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
@@ -589,10 +595,47 @@ public static class IdentifyQueue
                 .ToDictionary(kv => kv.Key.Trim(), kv => kv.Value.Trim());
         }
 
+        var locked = item.LockedFields.Where(f => f != MetadataField.Cast).ToList();
+        if (e.ClearCast)
+        {
+            locked.Add(MetadataField.Cast); // a refresh (the show's seasons / episodes step too) can't add people back
+        }
+
+        item.LockedFields = locked.ToArray();
         await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
+        if (e.ClearCast)
+        {
+            await library.UpdatePeopleAsync(item, Array.Empty<PersonInfo>(), ct).ConfigureAwait(false);
+        }
+
         if (!images)
         {
             return true;
+        }
+
+        foreach (var typeName in e.RemoveImages)
+        {
+            if (!Enum.TryParse<ImageType>(typeName, true, out var type))
+            {
+                continue;
+            }
+
+            try
+            {
+                // index 0 again each time: the rest move up as one is deleted
+                for (var guard = 0; guard < 50 && item.HasImage(type, 0); guard++)
+                {
+                    await item.DeleteImageAsync(type, 0).ConfigureAwait(false);
+                    if (type != ImageType.Backdrop)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Curator: could not remove the {Type} image of {Name}", type, item.Name);
+            }
         }
 
         foreach (var (typeName, url) in e.Images)

@@ -50,7 +50,13 @@
       headers: { 'Authorization': 'MediaBrowser Token="' + api().accessToken() + '"', 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined
     }).then(function (r) {
-      if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+      if (!r.ok) {
+        return r.text().then(function (t) {
+          var msg = t;
+          try { var j = JSON.parse(t); msg = j.detail || j.title || t; } catch (e) { /* plain text */ }
+          throw new Error(msg && msg.length < 300 ? msg : r.status + ' ' + r.statusText);
+        });
+      }
       return r.status === 204 ? null : r.json();
     });
   }
@@ -298,7 +304,11 @@
     '.mcf-tile.mcf-on{border-color:#00a4dc;background:#16303b}',
     '.mcf-tile img,.mcf-tile .mcf-none{width:100%;aspect-ratio:2/3;object-fit:cover;background:#111;border-radius:.2em;display:flex;align-items:center;justify-content:center}',
     '.mcf-grid.wide .mcf-tile img,.mcf-grid.wide .mcf-tile .mcf-none{aspect-ratio:16/9;object-fit:contain}',
-    '.mcf-empty{opacity:.6;padding:1em 1.2em}',
+    '.mcf-empty{opacity:.7;padding:1em .2em;line-height:1.5}',
+    '.mcf-imgbar{display:flex;gap:.6em;align-items:center;padding:.7em 1.2em 0;font-size:.9em}',
+    '.mcf-imgbar select,.mcf-url{padding:.4em .5em;background:#2a2a2a;color:#eee;border:1px solid #4a4a4a;border-radius:.3em;font-size:1em}',
+    '.mcf-urlbar{display:flex;gap:.5em;padding:.2em 1.2em 1em}.mcf-url{flex:1;min-width:0}',
+    '.mcf-tile.mcf-noimg .mcf-none{font-size:2em;opacity:.5}',
     '.mcf-tile span{display:block;font-size:.72em;opacity:.7;margin-top:.2em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '.mcf-actions{display:flex;gap:.6em;justify-content:flex-end;margin-top:.8em;align-items:center}',
     '.mcf-warn{background:#3a2f12;color:#f3d27a;padding:.5em .7em;border-radius:.3em;margin-bottom:.8em;font-size:.85em}'
@@ -400,7 +410,7 @@
           $('.mcf-results').innerHTML = found.results.slice(0, 30).map(function (r, i) {
             return '<div class="mcf-r' + (i === best ? ' mcf-best' : '') + '">' +
               (r.ImageUrl ? '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(r.ImageUrl) + '">' : '<img alt="">') +
-              '<b>' + esc(r.Name) + '</b><span class="mcf-meta">' + esc(r.ProductionYear || '?') + ' · ' + esc(r.SearchProviderName || '') + '</span>' +
+              '<b>' + (r.Name ? esc(r.Name) : '<i style="opacity:.6">(no title from ' + esc(r.SearchProviderName || 'this source') + ')</i>') + '</b><span class="mcf-meta">' + esc(r.ProductionYear || '?') + ' · ' + esc(r.SearchProviderName || '') + '</span>' +
               '<span class="mcf-meta">' + esc(Object.keys(r.ProviderIds || {}).sort().map(function (k) { return k + ' ' + r.ProviderIds[k]; }).join(' · ')) + '</span>' +
               (r.Overview ? '<span class="mcf-ov">' + esc(r.Overview) + '</span>' : '') +
               '<button type="button" class="mcf-go mcf-pick" data-i="' + i + '">' + 'Select' + '</button></div>';
@@ -413,7 +423,7 @@
       function pick(r) {
         if (season) { showSeasonEditor(r); return; }
         lockButtons(true);
-        status('Loading metadata and images for "' + r.Name + '" from ' + (r.SearchProviderName || 'the source') + '…');
+        status('Loading metadata and images for "' + (r.Name || 'this result') + '" from ' + (r.SearchProviderName || 'the source') + '…');
         progress(0, 1);
         http('POST', 'MovieCurator/Fetcher/Preview', { itemId: item.Id, result: r }).then(function (pv) {
           if (!state.alive) return;
@@ -455,7 +465,7 @@
               (item.RunTimeTicks ? Math.round(item.RunTimeTicks / 600000000) + ' min' : '')],
             ['File', item.Path]]) +
           (pv.full ? '' : '<div class="mcf-warn">' + esc(r.SearchProviderName || 'This source') + ' can\'t be asked on its own: the fields come from the search result only.</div>') +
-          field('Title', 'name', e.name) +
+          field('Title', 'name', e.name || e.originalTitle || r.Name || item.Name) +
           field('Original title', 'originalTitle', e.originalTitle) +
           field('Sort title', 'sortName', e.sortName) +
           '<div class="mcf-row2">' + field('Year', 'year', e.year, 'number') + field('Community rating', 'communityRating', e.communityRating, 'number') + '</div>' +
@@ -467,9 +477,12 @@
           field('Genres (comma separated)', 'genres', (e.genres || []).join(', ')) +
           field('Studios (comma separated)', 'studios', (e.studios || []).join(', ')) +
           field('Tags (comma separated)', 'tags', (e.tags || []).join(', ')) +
+          '<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" data-f="clearCast" checked style="width:auto;display:inline;margin:0"> ' +
+            'Leave cast empty <span class="mcf-meta">(removes the current cast and keeps it empty; untick to leave it as it is)</span></label>' +
           '<label>IDs</label><div class="mcf-idlist">' + Object.keys(ids).sort().map(function (k) { return idRow(k, ids[k]); }).join('') + '</div>' +
           '<button type="button" class="mcf-addid">+ ID</button>' +
-        '</div><div class="mcf-imgs"><div class="mcf-chosen"></div><div class="mcf-tabs"></div><div class="mcf-grid"></div></div>';
+        '</div><div class="mcf-imgs"><div class="mcf-chosen"></div><div class="mcf-tabs"></div><div class="mcf-imgbar"></div><div class="mcf-grid"></div>' +
+          '<div class="mcf-urlbar"><input type="text" class="mcf-url" placeholder="…or paste an image URL"><button type="button" class="mcf-addurl">Add</button></div></div>';
         // per type: the images on offer, what the item has now, and what is picked ('' = keep current)
         state.editing.images = {};
         IMG_TYPES.forEach(function (t) {
@@ -482,6 +495,15 @@
             now: hasNow ? api().getUrl('Items/' + item.Id + '/Images/' + t[0] + (t[0] === 'Backdrop' ? '/0' : ''), { maxHeight: 300, quality: 80 }) : null
           };
         });
+        // the other search results' posters too (another source's, when this one has none)
+        var poster = state.editing.images.Primary, seenUrl = {};
+        poster.opts.forEach(function (o) { seenUrl[o.url] = 1; });
+        state.results.forEach(function (x) {
+          if (x === r || !x.ImageUrl || seenUrl[x.ImageUrl]) return;
+          seenUrl[x.ImageUrl] = 1;
+          poster.opts.push({ url: x.ImageUrl, provider: 'Other results', note: x.Name + (x.ProductionYear ? ' (' + x.ProductionYear + ')' : '') + ' · ' + (x.SearchProviderName || '') });
+        });
+        state.editing.filter = {};
         state.editing.tab = 'Primary';
         ed.innerHTML = html;
         renderImages();
@@ -501,39 +523,125 @@
         ed.innerHTML = '<div class="mcf-fields">' +
             '<div class="mcf-info">' +
               '<div><b>Show</b>' + esc(item.SeriesName || '') + '</div>' +
-              '<div><b>Season</b>' + esc(item.IndexNumber != null ? item.IndexNumber : '?') + ' (the order follows this number, not the title)</div>' +
+              '<div><b>Season</b>' + esc(item.IndexNumber != null ? item.IndexNumber : '?') + ' now</div>' +
               '<div><b>Now titled</b>' + esc(item.Name || '') + '</div>' +
               '<div><b>Episodes</b>' + esc(item.ChildCount != null ? item.ChildCount : '?') + '</div>' +
               '<div><b>Source</b>' + esc(r.SearchProviderName || '') + '</div>' +
               (item.Path ? '<div><b>Folder</b>' + esc(item.Path) + '</div>' : '') +
             '</div>' +
-            '<label>Season title<input type="text" data-f="name" value="' + esc(r.Name) + '"></label>' +
-            '<div class="mcf-row2"><label>Year<input type="number" data-f="year" step="1" min="1870" max="2100" value="' + esc(r.ProductionYear || item.ProductionYear || '') + '"></label>' +
-              '<label>First aired<input type="date" data-f="premiereDate" value="' + esc(pd) + '"></label></div>' +
+            '<label>Season title<input type="text" data-f="name" value="' + esc(r.Name || item.Name || '') + '"></label>' +
+            '<div class="mcf-row2"><label>Season number<input type="number" data-f="season" step="1" min="0" max="999" value="' + esc(item.IndexNumber != null ? item.IndexNumber : '') + '"></label>' +
+              '<label>Year<input type="number" data-f="year" step="1" min="1870" max="2100" value="' + esc(r.ProductionYear || item.ProductionYear || '') + '"></label></div>' +
+            '<div class="mcf-warn mcf-renum" hidden></div>' +
+            '<label>First aired<input type="date" data-f="premiereDate" value="' + esc(pd) + '"></label>' +
             '<label>Overview<textarea data-f="overview">' + esc(r.Overview || item.Overview || '') + '</textarea></label>' +
             '<div class="mcf-meta">Title, year, date, overview and poster are locked so refreshes keep them.</div>' +
-          '</div><div class="mcf-imgs"><div class="mcf-chosen"></div><div class="mcf-tabs"></div><div class="mcf-grid"></div></div>';
+          '</div><div class="mcf-imgs"><div class="mcf-chosen"></div><div class="mcf-tabs"></div><div class="mcf-imgbar"></div><div class="mcf-grid"></div>' +
+          '<div class="mcf-urlbar"><input type="text" class="mcf-url" placeholder="…or paste an image URL"><button type="button" class="mcf-addurl">Add</button></div></div>';
         state.editing.images = { Primary: { label: 'Poster', now: now, opts: posters.map(function (x) {
-          return { url: x.ImageUrl, provider: x.Name + ' · ' + (x.SearchProviderName || '') };
+          return { url: x.ImageUrl, provider: x === r ? (x.SearchProviderName || 'This result') : 'Other results', note: x.Name + ' · ' + (x.SearchProviderName || '') };
         }) } };
+        state.editing.filter = {};
         state.editing.tab = 'Primary';
         renderImages();
         editorShown(true);
+        // the show's other seasons: a number already in use can't be picked
+        state.editing.siblings = [];
+        if (item.SeriesId) {
+          http('GET', 'Items?ParentId=' + item.SeriesId + '&IncludeItemTypes=Season').then(function (res) {
+            if (state.editing && state.editing.season) {
+              state.editing.siblings = (res.Items || []).filter(function (x) { return x.Id !== item.Id; });
+              renumberNote();
+            }
+          }, function () { /* no check then: the server checks too */ });
+        }
+        $('.mcf-edit [data-f="season"]').addEventListener('input', renumberNote);
+        $('.mcf-edit [data-f="name"]').addEventListener('input', renumberNote);
+      }
+      /** The typed season number: null = empty / invalid. */
+      function seasonNo() {
+        var v = $('.mcf-edit [data-f="season"]').value.trim();
+        return /^\d{1,3}$/.test(v) ? parseInt(v, 10) : null;
+      }
+      /** What Save will do with a new number (rename), or why it can't (taken / invalid). Returns an error or null. */
+      function renumberNote() {
+        var el = $('.mcf-renum'), n = seasonNo(), cur = item.IndexNumber;
+        if (!el) return null;
+        var err = null, text = '';
+        if (n === null) err = 'Season number must be 0 to 999.';
+        else if (n !== cur) {
+          var taken = (state.editing.siblings || []).filter(function (x) { return x.IndexNumber === n; })[0];
+          if (taken) err = 'Season ' + n + ' already exists: ' + taken.Name + '.';
+          else {
+            var title = $('.mcf-edit [data-f="name"]').value.trim() || item.Name;
+            text = 'Save renames the folder to “' + (n === 0 ? 'Specials' : n + '. ' + title) + '” and the episodes to S' +
+              (n < 10 ? '0' + n : n) + 'E…, and updates their NFO files. Undo in 🕘 History on the Curator page.';
+          }
+        }
+        el.hidden = !err && !text;
+        el.textContent = err || text;
+        el.style.background = err ? '#4a1f1f' : '';
+        return err;
+      }
+      function seasonBody(name) {
+        var p = state.editing.picked.Primary || '';
+        return {
+          itemId: item.Id, name: name, overview: $('.mcf-edit [data-f="overview"]').value,
+          imageUrl: p && p !== '-' ? p : '', removePoster: p === '-',
+          year: parseInt($('.mcf-edit [data-f="year"]').value, 10) || null, premiereDate: $('.mcf-edit [data-f="premiereDate"]').value || null
+        };
       }
       function saveSeason() {
         var name = $('.mcf-edit [data-f="name"]').value.trim();
         if (!name) { status('The title can\'t be empty.'); return; }
-        lockButtons(true);
-        wrap.querySelectorAll('.mcf-back').forEach(function (b) { b.disabled = true; });
-        status('Saving "' + name + '"…');
-        http('POST', 'MovieCurator/Fetcher/Season', {
-          itemId: item.Id, name: name, overview: $('.mcf-edit [data-f="overview"]').value, imageUrl: state.editing.picked.Primary || '',
-          year: parseInt($('.mcf-edit [data-f="year"]').value, 10) || null, premiereDate: $('.mcf-edit [data-f="premiereDate"]').value || null
-        }).then(function () { close(); reloadView(); }, function (e) {
+        var err = renumberNote();
+        if (err) { status(err); return; }
+        var n = seasonNo(), renumber = n !== item.IndexNumber;
+        var failed = function (e) {
+          progress(null, null);
           lockButtons(false);
           wrap.querySelectorAll('.mcf-back').forEach(function (b) { b.disabled = false; });
           status('Could not save: ' + e.message);
-        });
+        };
+        lockButtons(true);
+        wrap.querySelectorAll('.mcf-back').forEach(function (b) { b.disabled = true; });
+        if (!renumber) {
+          status('Saving "' + name + '"…');
+          http('POST', 'MovieCurator/Fetcher/Season', seasonBody(name)).then(function () { close(); reloadView(); }, failed);
+          return;
+        }
+        if (!confirm('Rename the folder and episode files of "' + name + '" to season ' + n + '?\n(Logged: undo in 🕘 History on the Curator page.)')) {
+          failed({ message: 'cancelled' });
+          return;
+        }
+        var body = seasonBody(name);
+        body.season = n;
+        status('Renaming to season ' + n + '…');
+        http('POST', 'MovieCurator/Fetcher/SeasonRenumber', body).then(function (job) { followFolderJob(job.id); }, failed);
+
+        function followFolderJob(id) {
+          http('GET', 'MovieCurator/FolderJobs/' + id).then(function (j) {
+            if (!state.alive) return;
+            if (!j.finished) {
+              if (j.total) progress(j.done || 0, j.total);
+              status(j.current || 'working…');
+              setTimeout(function () { followFolderJob(id); }, 1500);
+              return;
+            }
+            progress(null, null);
+            var r = j.result || { done: 0, errors: [] };
+            if (r.errors && r.errors.length) {
+              lockButtons(false);
+              wrap.querySelectorAll('.mcf-back').forEach(function (b) { b.disabled = false; });
+              status('Done with problems: ' + r.errors.join(' · '));
+              return;
+            }
+            close();
+            // the season has a new id now: open the show
+            location.hash = '#/details?id=' + item.SeriesId + (api().serverId ? '&serverId=' + api().serverId() : '');
+            setTimeout(function () { location.reload(); }, 50);
+          }, function () { if (state.alive) setTimeout(function () { followFolderJob(id); }, 3000); });
+        }
       }
       function idRow(k, v) {
         return '<div class="mcf-idrow"><input type="text" class="mcf-idk" placeholder="Source" value="' + esc(k) + '">' +
@@ -543,25 +651,56 @@
       function renderImages() {
         var E = state.editing, types = Object.keys(E.images), tab = E.tab;
         var thumb = function (url) { return url ? '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(url) + '">' : '<div class="mcf-none">none</div>'; };
+        // picked: a URL = new image, '' = keep current, '-' = no image (removed on Save)
         $('.mcf-chosen').innerHTML = types.map(function (t) {
-          var im = E.images[t], picked = E.picked[t];
-          return '<div class="' + (t === tab ? 'mcf-cur' : '') + '" data-tab="' + t + '" title="' + esc(im.label) + '">' + thumb(picked || im.now) +
-            '<b>' + esc(im.label) + '</b><i>' + (picked ? 'new' : im.now ? 'keep current' : 'none') + '</i></div>';
+          var im = E.images[t], p = E.picked[t] || '';
+          var state2 = p === '-' ? 'no image' : p ? 'new' : im.now ? 'keep current' : 'none';
+          return '<div class="' + (t === tab ? 'mcf-cur' : '') + '" data-tab="' + t + '" title="' + esc(im.label) + '">' +
+            thumb(p === '-' ? null : (p || im.now)) + '<b>' + esc(im.label) + '</b><i>' + state2 + '</i></div>';
         }).join('');
         $('.mcf-tabs').innerHTML = types.length < 2 ? '' : types.map(function (t) {
           return '<button type="button" class="' + (t === tab ? 'mcf-cur' : '') + '" data-tab="' + t + '">' + esc(E.images[t].label) + ' (' + E.images[t].opts.length + ')</button>';
         }).join('');
         $('.mcf-tabs').hidden = types.length < 2;
-        var im = E.images[tab], grid = $('.mcf-grid'), picked = E.picked[tab] || '';
+
+        var im = E.images[tab], picked = E.picked[tab] || '';
+        // source filter: the sources that have this type, with counts
+        var counts = {};
+        im.opts.forEach(function (o) { var k = o.provider || 'Other'; counts[k] = (counts[k] || 0) + 1; });
+        var srcs = Object.keys(counts).sort(function (a, b) { return a === 'Other results' ? 1 : b === 'Other results' ? -1 : a.localeCompare(b); });
+        var filter = E.filter[tab] && counts[E.filter[tab]] ? E.filter[tab] : 'all';
+        $('.mcf-imgbar').innerHTML = '<label>Source <select class="mcf-srcsel"><option value="all">All sources (' + im.opts.length + ')</option>' +
+          srcs.map(function (k) { return '<option value="' + esc(k) + '"' + (k === filter ? ' selected' : '') + '>' + esc(k) + ' (' + counts[k] + ')</option>'; }).join('') +
+          '</select></label>';
+        var shown = filter === 'all' ? im.opts : im.opts.filter(function (o) { return (o.provider || 'Other') === filter; });
+
+        var grid = $('.mcf-grid');
         grid.classList.toggle('wide', tab !== 'Primary');
-        grid.innerHTML = '<div class="mcf-tile' + (picked ? '' : ' mcf-on') + '" data-url="">' + thumb(im.now) + '<span>Keep current</span></div>' +
-          im.opts.map(function (i) {
-            return '<div class="mcf-tile' + (i.url === picked ? ' mcf-on' : '') + '" data-url="' + esc(i.url) + '" title="' + esc(i.url) + '">' +
+        grid.innerHTML =
+          '<div class="mcf-tile' + (picked === '' ? ' mcf-on' : '') + '" data-url="">' + thumb(im.now) + '<span>Keep current</span></div>' +
+          '<div class="mcf-tile mcf-noimg' + (picked === '-' ? ' mcf-on' : '') + '" data-url="-"><div class="mcf-none">∅</div><span>No image' + (im.now ? ' (remove)' : '') + '</span></div>' +
+          shown.map(function (i) {
+            return '<div class="mcf-tile' + (i.url === picked ? ' mcf-on' : '') + '" data-url="' + esc(i.url) + '" title="' + esc(i.note || i.url) + '">' +
               thumb(i.thumb || i.url) + '<span>' +
-              esc([i.provider, i.language, i.width && i.height ? i.width + '×' + i.height : ''].filter(Boolean).join(' · ')) + '</span></div>';
+              esc(i.note || [i.provider, i.language, i.width && i.height ? i.width + '×' + i.height : ''].filter(Boolean).join(' · ')) + '</span></div>';
           }).join('') +
-          (im.opts.length ? '' : '<div class="mcf-empty" style="grid-column:1/-1">No ' + esc(im.label.toLowerCase()) + ' found for this result.</div>');
+          (im.opts.length ? '' : '<div class="mcf-empty" style="grid-column:1/-1">No ' + esc(im.label.toLowerCase()) + ' from any source for this result. ' +
+            'Keep the current one, choose No image, or paste an image URL below.</div>');
         fitGrid();
+      }
+
+      /** A pasted image URL becomes a choice of the current type, and is picked. */
+      function addUrl() {
+        var input = $('.mcf-url'), url = input.value.trim();
+        if (!/^https?:\/\/\S+$/i.test(url)) { status('Paste a full image URL (http… / https…).'); return; }
+        var E = state.editing, im = E.images[E.tab];
+        if (!im.opts.some(function (o) { return o.url === url; })) im.opts.unshift({ url: url, provider: 'Pasted URL' });
+        E.picked[E.tab] = url;
+        E.filter[E.tab] = 'all';
+        input.value = '';
+        status('');
+        renderImages();
+        $('.mcf-grid').scrollTop = 0;
       }
 
       /** The grid shows 2.5 rows (the half row says "scroll for more"); re-measured on every render / resize. */
@@ -597,13 +736,17 @@
           var k = row.querySelector('.mcf-idk').value.trim(), v = row.querySelector('.mcf-idv').value.trim();
           if (k && v) ids[k] = v;
         });
-        var images = {};
-        Object.keys(state.editing.picked).forEach(function (t) { if (state.editing.picked[t]) images[t] = state.editing.picked[t]; });
+        var images = {}, remove = [];
+        Object.keys(state.editing.picked).forEach(function (t) {
+          var v = state.editing.picked[t];
+          if (v === '-') remove.push(t); else if (v) images[t] = v;
+        });
         return {
           name: f('name'), originalTitle: f('originalTitle'), sortName: f('sortName'), year: num('year', true),
           premiereDate: f('premiereDate'), endDate: f('endDate'), overview: f('overview'), tagline: f('tagline'),
           officialRating: f('officialRating'), communityRating: num('communityRating'),
-          genres: list('genres'), studios: list('studios'), tags: list('tags'), providerIds: ids, images: images
+          genres: list('genres'), studios: list('studios'), tags: list('tags'), providerIds: ids, images: images, removeImages: remove,
+          clearCast: !!($('.mcf-edit [data-f="clearCast"]') || {}).checked
         };
       }
       function saveEdits() {
@@ -672,11 +815,18 @@
         if (tabEl && state.editing) { state.editing.tab = tabEl.getAttribute('data-tab'); renderImages(); $('.mcf-grid').scrollTop = 0; }
         var tile = e.target.closest('.mcf-tile');
         if (tile && state.editing) { state.editing.picked[state.editing.tab] = tile.getAttribute('data-url'); renderImages(); }
+        if (e.target.closest('.mcf-addurl') && state.editing) addUrl();
         var det = $('.mcf-picker details');
         if (det && det.open && !e.target.closest('.mcf-picker')) det.open = false;
       });
       wrap.addEventListener('change', function (e) {
         var c = e.target;
+        if (c.classList.contains('mcf-srcsel') && state.editing) {
+          state.editing.filter[state.editing.tab] = c.value;
+          renderImages();
+          $('.mcf-grid').scrollTop = 0;
+          return;
+        }
         if (!c.classList.contains('mcf-src') && !c.classList.contains('mcf-all')) return;
         var list = available[kind] || [];
         state.sources = c.classList.contains('mcf-all')

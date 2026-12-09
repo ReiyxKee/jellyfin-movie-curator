@@ -34,6 +34,12 @@ public class SeasonMetadataRequest
 
     /// <summary>yyyy-MM-dd, empty = none.</summary>
     [JsonPropertyName("premiereDate")] public string? PremiereDate { get; set; }
+
+    /// <summary>True: remove the current poster ("No image").</summary>
+    [JsonPropertyName("removePoster")] public bool RemovePoster { get; set; }
+
+    /// <summary>A new season number (SeasonRenumber): the folder and its episodes are renamed to match.</summary>
+    [JsonPropertyName("season")] public int? Season { get; set; }
 }
 
 public class FetcherPreviewRequest
@@ -258,7 +264,8 @@ public class CuratorController : ControllerBase
             Full = f != null,
             Edits = new MetadataEdits
             {
-                Name = string.IsNullOrWhiteSpace(f?.Name) ? r.Name : f.Name,
+                // some sources (AniList) return results without a title: never leave the field empty
+                Name = new[] { f?.Name, r.Name, f?.OriginalTitle, item.Name }.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)),
                 OriginalTitle = f?.OriginalTitle,
                 SortName = f?.ForcedSortName,
                 Year = f?.ProductionYear ?? r.ProductionYear,
@@ -293,25 +300,42 @@ public class CuratorController : ControllerBase
         probe.ProviderIds = new Dictionary<string, string>(ids);
 
         var lang = probe.PreferredMetadataLanguage;
-        var sources = _providers.GetImageProviders(item, new ImageRefreshOptions(new DirectoryService(_fileSystem)) { ImageRefreshMode = MetadataRefreshMode.FullRefresh })
-            .OfType<IRemoteImageProvider>().ToList();
-        var found = await Task.WhenAll(sources.Select(async p =>
+        // every image source Jellyfin has for this type, also the ones the library leaves off: more to choose from
+        var found = new List<List<RemoteImageInfo>>();
+        try
         {
-            try
+            found.Add((await _providers.GetAvailableRemoteImages(probe, new RemoteImageQuery(null!) { IncludeDisabledProviders = true, IncludeAllLanguages = true }, ct)
+                .ConfigureAwait(false)).ToList());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Curator: image sources failed for the preview of {Name}", probe.Name);
+        }
+
+        if (found.Sum(f => f.Count) == 0)
+        {
+            // fallback: the library's enabled image sources, asked one by one
+            var sources = _providers.GetImageProviders(item, new ImageRefreshOptions(new DirectoryService(_fileSystem)) { ImageRefreshMode = MetadataRefreshMode.FullRefresh })
+                .OfType<IRemoteImageProvider>().ToList();
+            found.AddRange(await Task.WhenAll(sources.Select(async p =>
             {
-                return (await p.GetImages(probe, ct).ConfigureAwait(false)).ToList();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Curator: {Provider} images failed for the preview of {Name}", p.Name, probe.Name);
-                return new List<RemoteImageInfo>();
-            }
-        })).ConfigureAwait(false);
+                try
+                {
+                    return (await p.GetImages(probe, ct).ConfigureAwait(false)).ToList();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Curator: {Provider} images failed for the preview of {Name}", p.Name, probe.Name);
+                    return new List<RemoteImageInfo>();
+                }
+            })).ConfigureAwait(false));
+        }
 
         var seen = new HashSet<string>(preview.Images.Select(i => i.Url), StringComparer.OrdinalIgnoreCase);
         var wanted = new[] { ImageType.Primary, ImageType.Backdrop, ImageType.Logo, ImageType.Thumb, ImageType.Banner };
         foreach (var info in found.SelectMany(x => x)
             .Where(i => !string.IsNullOrEmpty(i.Url) && wanted.Contains(i.Type))
+            .OrderBy(i => i.ProviderName)
             .OrderBy(i => string.Equals(i.Language, lang, StringComparison.OrdinalIgnoreCase) ? 0 : string.IsNullOrEmpty(i.Language) ? 1 : i.Language == "en" ? 2 : 3)
             .ThenByDescending(i => i.CommunityRating ?? 0))
         {
@@ -352,7 +376,77 @@ public class CuratorController : ControllerBase
             return NotFound();
         }
 
-        var ct = HttpContext.RequestAborted;
+        var error = await ApplySeasonMetadata(season, request, HttpContext.RequestAborted).ConfigureAwait(false);
+        return error == null ? NoContent() : Problem(error);
+    }
+
+    /// <summary>
+    /// A new season number: the folder and its episodes are renamed to match (✏ Rename for that one folder, logged with
+    /// undo in History), then the title / poster are put on the season Jellyfin lists for the renamed folder (a new item).
+    /// Returns at once; poll GET FolderJobs/{id}.
+    /// </summary>
+    [HttpPost("Fetcher/SeasonRenumber")]
+    public ActionResult<FolderJob> RenumberSeason([FromBody] SeasonMetadataRequest request)
+    {
+        if (!Guid.TryParse(request.ItemId, out var id) || _library.GetItemById(id) is not Season season || string.IsNullOrEmpty(season.Path))
+        {
+            return NotFound();
+        }
+
+        if (request.Season is not int n || n < 0 || n > 999)
+        {
+            return BadRequest("Season number must be 0 to 999.");
+        }
+
+        if (season.Series is { } show && show.GetRecursiveChildren(c => c is Season s && s.Id != season.Id && s.IndexNumber == n)
+                .FirstOrDefault() is { } taken)
+        {
+            return Conflict($"Season {n} already exists: {taken.Name}");
+        }
+
+        var oldPath = season.Path.TrimEnd('/');
+        var oldId = season.Id.ToString("N");
+        var title = string.IsNullOrWhiteSpace(request.Name) ? season.Name : request.Name.Trim();
+        if (!_service.SetFolderRule(oldPath, "season", n, null, null, title))
+        {
+            return BadRequest("The season folder is not inside a library.");
+        }
+
+        var label = $"Renumbering {season.SeriesName} season {season.IndexNumber?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "?"} → {n}";
+        return FolderQueue.Start(label, async report =>
+        {
+            var opt = new PlanOptions
+            {
+                Type = "series", Mode = "rename", Rename = true, Episodes = true, Nfo = true, LockNfo = true,
+                Paths = new List<string> { oldPath },
+            };
+
+            // the show's row(s) with changes for this folder (the show itself, or the main show of a combined group)
+            var rows = _service.BuildPlan(opt).Where(p => p.Ops.Count > 0).Select(p => p.ItemId).ToList();
+            var result = rows.Count == 0
+                ? new ApplyResult { Errors = { "Nothing to rename: the folder already matches. The season number comes from its season.nfo." } }
+                : await _service.Apply(rows, opt, CancellationToken.None, report).ConfigureAwait(false);
+
+            report(0, 0, "waiting for Jellyfin to list the renamed season…");
+            if (await _service.FindItem(oldId, oldPath, CancellationToken.None).ConfigureAwait(false) is Season moved)
+            {
+                if (await ApplySeasonMetadata(moved, request, CancellationToken.None).ConfigureAwait(false) is { } err)
+                {
+                    result.Errors.Add(err);
+                }
+            }
+            else
+            {
+                result.Errors.Add("Renamed, but Jellyfin hasn't listed the new folder yet: set the title / poster again after the library scan.");
+            }
+
+            return result;
+        }, _logger);
+    }
+
+    /// <summary>A season's title, year, date, overview and poster, then locked (episodes still refresh). Null = ok, else why not.</summary>
+    private async Task<string?> ApplySeasonMetadata(Season season, SeasonMetadataRequest request, CancellationToken ct)
+    {
         var locked = season.LockedFields.ToList();
         void Lock(MetadataField f)
         {
@@ -377,23 +471,28 @@ public class CuratorController : ControllerBase
         season.LockedFields = locked.ToArray();
         await season.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(request.ImageUrl))
+        string? error = null;
+        try
         {
-            try
+            if (request.RemovePoster && season.HasImage(ImageType.Primary))
+            {
+                await season.DeleteImageAsync(ImageType.Primary, 0).ConfigureAwait(false);
+            }
+            else if (!string.IsNullOrWhiteSpace(request.ImageUrl))
             {
                 await _providers.SaveImage(season, request.ImageUrl, ImageType.Primary, null, ct).ConfigureAwait(false);
                 await season.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Curator: could not download the poster for season {Name}", season.Name);
-                return Problem("Title saved, but the poster could not be downloaded: " + ex.Message);
-            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Curator: could not change the poster of season {Name}", season.Name);
+            error = "Title saved, but the poster could not be changed: " + ex.Message;
         }
 
-        _logger.LogInformation("Curator: season {Id} set to {Name}{Poster}", request.ItemId, season.Name,
-            string.IsNullOrWhiteSpace(request.ImageUrl) ? string.Empty : " (new poster)");
-        return NoContent();
+        _logger.LogInformation("Curator: season {Id} set to {Name}{Poster}", season.Id, season.Name,
+            request.RemovePoster ? " (poster removed)" : string.IsNullOrWhiteSpace(request.ImageUrl) ? string.Empty : " (new poster)");
+        return error;
     }
 
     /// <summary>Stop a job: force=false finishes the current item and skips the rest; force=true aborts now and rolls back the current item.</summary>
