@@ -25,6 +25,9 @@ public class IdentifyJobRequestItem
     [JsonPropertyName("result")] public RemoteSearchResult Result { get; set; } = new();
 
     [JsonPropertyName("replaceImages")] public bool ReplaceImages { get; set; } = true;
+
+    /// <summary>From the Metadata Fetcher: your edited fields and picked images, applied instead of the source's.</summary>
+    [JsonPropertyName("edits")] public MetadataEdits? Edits { get; set; }
 }
 
 public class IdentifyJobRequest
@@ -65,6 +68,45 @@ public class IdentifyJobItem
     [JsonIgnore] public bool ReplaceImages { get; set; } = true;
 
     [JsonIgnore] public string? Path { get; set; }
+
+    [JsonIgnore] public MetadataEdits? Edits { get; set; }
+}
+
+/// <summary>The Metadata Fetcher's edit window: every field as you left it, and one picked image URL per type.</summary>
+public class MetadataEdits
+{
+    [JsonPropertyName("name")] public string? Name { get; set; }
+
+    [JsonPropertyName("originalTitle")] public string? OriginalTitle { get; set; }
+
+    [JsonPropertyName("sortName")] public string? SortName { get; set; }
+
+    [JsonPropertyName("year")] public int? Year { get; set; }
+
+    /// <summary>yyyy-MM-dd, empty = none.</summary>
+    [JsonPropertyName("premiereDate")] public string? PremiereDate { get; set; }
+
+    [JsonPropertyName("endDate")] public string? EndDate { get; set; }
+
+    [JsonPropertyName("overview")] public string? Overview { get; set; }
+
+    [JsonPropertyName("tagline")] public string? Tagline { get; set; }
+
+    [JsonPropertyName("officialRating")] public string? OfficialRating { get; set; }
+
+    [JsonPropertyName("communityRating")] public float? CommunityRating { get; set; }
+
+    [JsonPropertyName("genres")] public string[] Genres { get; set; } = Array.Empty<string>();
+
+    [JsonPropertyName("studios")] public string[] Studios { get; set; } = Array.Empty<string>();
+
+    [JsonPropertyName("tags")] public string[] Tags { get; set; } = Array.Empty<string>();
+
+    /// <summary>The item's IDs after saving (replaces the old ones, so a wrong earlier match's IDs go).</summary>
+    [JsonPropertyName("providerIds")] public Dictionary<string, string> ProviderIds { get; set; } = new();
+
+    /// <summary>Image type (Primary, Backdrop, Logo, Thumb, Banner) -> URL to download. A type left out keeps its image.</summary>
+    [JsonPropertyName("images")] public Dictionary<string, string> Images { get; set; } = new();
 }
 
 public class IdentifyJob : ICuratorJob
@@ -143,10 +185,11 @@ public static class IdentifyQueue
             {
                 ItemId = i.ItemId,
                 Name = i.Name,
-                Match = i.Result.Name + (i.Result.ProductionYear is int y ? $" ({y})" : string.Empty),
+                Match = (i.Edits?.Name ?? i.Result.Name) + ((i.Edits?.Year ?? i.Result.ProductionYear) is int y ? $" ({y})" : string.Empty),
                 Result = i.Result,
                 ReplaceImages = i.ReplaceImages,
                 Path = i.Path,
+                Edits = i.Edits,
             }).ToList(),
         };
         Jobs[job.Id] = job;
@@ -299,8 +342,10 @@ public static class IdentifyQueue
             // fills in seasons / episodes (so no other source - e.g. AniList ranked first - can replace the title or poster)
             Step(2, "applying match from " + (it.Result.SearchProviderName ?? "the picked source"));
             logger.LogInformation("Curator: applying {Match} to {Name} (only from {Source})", it.Match, item.Name, it.Result.SearchProviderName);
-            item.ProviderIds = new Dictionary<string, string>(it.Result.ProviderIds);
-            var single = await ApplyFromPickedSource(item, it.Result, providers, library, logger, ct).ConfigureAwait(false);
+            item.ProviderIds = new Dictionary<string, string>(it.Edits?.ProviderIds is { Count: > 0 } ids ? ids : it.Result.ProviderIds);
+            var single = it.Edits != null
+                ? await ApplyEdits(item, it.Edits, providers, logger, true, ct).ConfigureAwait(false)
+                : await ApplyFromPickedSource(item, it.Result, providers, library, logger, ct).ConfigureAwait(false);
             if (single)
             {
                 item.IsLocked = true;
@@ -335,7 +380,14 @@ public static class IdentifyQueue
             await watch.CancelAsync().ConfigureAwait(false);
             await progress.ConfigureAwait(false);
             item = library.GetItemById(id) ?? item;
-            await KeepPickedMatch(item, it.Result, providers, logger, ct).ConfigureAwait(false);
+            if (it.Edits != null)
+            {
+                await ApplyEdits(item, it.Edits, providers, logger, false, ct).ConfigureAwait(false); // the show's refresh can't win over your edits
+            }
+            else
+            {
+                await KeepPickedMatch(item, it.Result, providers, logger, ct).ConfigureAwait(false);
+            }
 
             // the pick is final: always a fresh, locked NFO and a locked item, so no later refresh / source changes it
             Step(3, "writing new NFO");
@@ -382,46 +434,10 @@ public static class IdentifyQueue
 
         try
         {
-            BaseItem? fetched = null;
-            if (item is Series series)
+            var fetched = await FetchFromSource(item, picked, providers, library, ct).ConfigureAwait(false);
+            if (item is Series series && fetched is Series fs)
             {
-                var provider = providers.GetMetadataProviders<Series>(item, library.GetLibraryOptions(item))
-                    .OfType<IRemoteMetadataProvider<Series, SeriesInfo>>().FirstOrDefault(x => string.Equals(x.Name, source, StringComparison.OrdinalIgnoreCase));
-                if (provider == null)
-                {
-                    return false;
-                }
-
-                var info = series.GetLookupInfo();
-                info.ProviderIds = new Dictionary<string, string>(picked.ProviderIds);
-                info.Name = picked.Name;
-                info.Year = picked.ProductionYear;
-                var r = await provider.GetMetadata(info, ct).ConfigureAwait(false);
-                if (r.HasMetadata && r.Item != null)
-                {
-                    fetched = r.Item;
-                    series.Status = r.Item.Status;
-                }
-            }
-            else if (item is MediaBrowser.Controller.Entities.Movies.Movie movie)
-            {
-                var provider = providers.GetMetadataProviders<MediaBrowser.Controller.Entities.Movies.Movie>(item, library.GetLibraryOptions(item))
-                    .OfType<IRemoteMetadataProvider<MediaBrowser.Controller.Entities.Movies.Movie, MovieInfo>>()
-                    .FirstOrDefault(x => string.Equals(x.Name, source, StringComparison.OrdinalIgnoreCase));
-                if (provider == null)
-                {
-                    return false;
-                }
-
-                var info = movie.GetLookupInfo();
-                info.ProviderIds = new Dictionary<string, string>(picked.ProviderIds);
-                info.Name = picked.Name;
-                info.Year = picked.ProductionYear;
-                var r = await provider.GetMetadata(info, ct).ConfigureAwait(false);
-                if (r.HasMetadata && r.Item != null)
-                {
-                    fetched = r.Item;
-                }
+                series.Status = fs.Status;
             }
 
             if (fetched == null)
@@ -476,6 +492,128 @@ public static class IdentifyQueue
             logger.LogWarning(ex, "Curator: asking only {Source} failed for {Name}; using the normal refresh", source, picked.Name);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Full metadata for a search result from only its own source (not saved anywhere). Null when that source can't be
+    /// asked on its own (not a remote metadata provider for this item type) or returns nothing.
+    /// </summary>
+    public static async Task<BaseItem?> FetchFromSource(BaseItem item, RemoteSearchResult picked, IProviderManager providers, ILibraryManager library, CancellationToken ct)
+    {
+        var source = picked.SearchProviderName;
+        if (string.IsNullOrEmpty(source))
+        {
+            return null;
+        }
+
+        // Jellyfin leaves remote sources out for a locked item (Curator locks what it identified): unlocked in memory
+        // only while the provider is looked up, never saved
+        T? Find<T>(Func<IEnumerable<T>> lookup) where T : class
+        {
+            var wasLocked = item.IsLocked;
+            item.IsLocked = false;
+            try
+            {
+                return lookup().FirstOrDefault(x => string.Equals(((IMetadataProvider)x).Name, source, StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                item.IsLocked = wasLocked;
+            }
+        }
+
+        if (item is Series series)
+        {
+            var provider = Find(() => providers.GetMetadataProviders<Series>(item, library.GetLibraryOptions(item))
+                .OfType<IRemoteMetadataProvider<Series, SeriesInfo>>().ToList());
+            if (provider == null)
+            {
+                return null;
+            }
+
+            var info = series.GetLookupInfo();
+            info.ProviderIds = new Dictionary<string, string>(picked.ProviderIds);
+            info.Name = picked.Name;
+            info.Year = picked.ProductionYear;
+            var r = await provider.GetMetadata(info, ct).ConfigureAwait(false);
+            return r.HasMetadata ? r.Item : null;
+        }
+
+        if (item is MediaBrowser.Controller.Entities.Movies.Movie movie)
+        {
+            var provider = Find(() => providers.GetMetadataProviders<MediaBrowser.Controller.Entities.Movies.Movie>(item, library.GetLibraryOptions(item))
+                .OfType<IRemoteMetadataProvider<MediaBrowser.Controller.Entities.Movies.Movie, MovieInfo>>().ToList());
+            if (provider == null)
+            {
+                return null;
+            }
+
+            var info = movie.GetLookupInfo();
+            info.ProviderIds = new Dictionary<string, string>(picked.ProviderIds);
+            info.Name = picked.Name;
+            info.Year = picked.ProductionYear;
+            var r = await provider.GetMetadata(info, ct).ConfigureAwait(false);
+            return r.HasMetadata ? r.Item : null;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The Metadata Fetcher's edits written onto the item (and, the first time, its picked images downloaded). Also run
+    /// again after a show's season / episode refresh, so nothing from that refresh replaces what you typed.
+    /// </summary>
+    private static async Task<bool> ApplyEdits(BaseItem item, MetadataEdits e, IProviderManager providers, ILogger logger, bool images, CancellationToken ct)
+    {
+        static string? Clean(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+        static DateTime? Date(string? s) => DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var d) ? d : null;
+        static string[] List(string[] l) => l.Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        item.Name = Clean(e.Name) ?? item.Name;
+        item.OriginalTitle = Clean(e.OriginalTitle) ?? item.Name;
+        item.ForcedSortName = Clean(e.SortName);
+        item.ProductionYear = e.Year;
+        item.PremiereDate = Date(e.PremiereDate);
+        item.EndDate = Date(e.EndDate);
+        item.Overview = Clean(e.Overview);
+        item.Tagline = Clean(e.Tagline);
+        item.OfficialRating = Clean(e.OfficialRating);
+        item.CommunityRating = e.CommunityRating;
+        item.Genres = List(e.Genres);
+        item.Studios = List(e.Studios);
+        item.Tags = List(e.Tags);
+        if (e.ProviderIds.Count > 0)
+        {
+            item.ProviderIds = e.ProviderIds.Where(kv => !string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                .ToDictionary(kv => kv.Key.Trim(), kv => kv.Value.Trim());
+        }
+
+        await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
+        if (!images)
+        {
+            return true;
+        }
+
+        foreach (var (typeName, url) in e.Images)
+        {
+            if (string.IsNullOrWhiteSpace(url) || !Enum.TryParse<ImageType>(typeName, true, out var type))
+            {
+                continue;
+            }
+
+            try
+            {
+                await providers.SaveImage(item, url, type, type == ImageType.Backdrop ? 0 : null, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Curator: could not download the picked {Type} image for {Name}", type, item.Name);
+            }
+        }
+
+        await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>

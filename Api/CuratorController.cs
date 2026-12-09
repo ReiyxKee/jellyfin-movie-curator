@@ -4,15 +4,72 @@ using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Collections;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
+using MediaBrowser.Model.Providers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.MovieCurator.Api;
+
+/// <summary>Metadata Fetcher on a season: its title, overview and poster, all locked so refreshes keep them.</summary>
+public class SeasonMetadataRequest
+{
+    [JsonPropertyName("itemId")] public string ItemId { get; set; } = string.Empty;
+
+    [JsonPropertyName("name")] public string? Name { get; set; }
+
+    [JsonPropertyName("overview")] public string? Overview { get; set; }
+
+    /// <summary>Poster URL to download; empty = keep the current one.</summary>
+    [JsonPropertyName("imageUrl")] public string? ImageUrl { get; set; }
+
+    [JsonPropertyName("year")] public int? Year { get; set; }
+
+    /// <summary>yyyy-MM-dd, empty = none.</summary>
+    [JsonPropertyName("premiereDate")] public string? PremiereDate { get; set; }
+}
+
+public class FetcherPreviewRequest
+{
+    [JsonPropertyName("itemId")] public string ItemId { get; set; } = string.Empty;
+
+    [JsonPropertyName("result")] public RemoteSearchResult Result { get; set; } = new();
+}
+
+public class FetcherImage
+{
+    [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
+
+    [JsonPropertyName("url")] public string Url { get; set; } = string.Empty;
+
+    [JsonPropertyName("thumb")] public string? Thumb { get; set; }
+
+    [JsonPropertyName("provider")] public string? Provider { get; set; }
+
+    [JsonPropertyName("language")] public string? Language { get; set; }
+
+    [JsonPropertyName("width")] public int? Width { get; set; }
+
+    [JsonPropertyName("height")] public int? Height { get; set; }
+}
+
+/// <summary>What the Metadata Fetcher's edit window starts from: the result's full metadata and every image on offer.</summary>
+public class FetcherPreview
+{
+    /// <summary>False: the source couldn't be asked on its own; the fields come from the search result only.</summary>
+    [JsonPropertyName("full")] public bool Full { get; set; }
+
+    [JsonPropertyName("edits")] public MetadataEdits Edits { get; set; } = new();
+
+    [JsonPropertyName("images")] public List<FetcherImage> Images { get; set; } = new();
+}
 
 public class ApplyRequest : PlanOptions
 {
@@ -135,9 +192,14 @@ public class CuratorController : ControllerBase
     private readonly ICollectionManager _collections;
     private readonly ILogger<CuratorController> _logger;
     private readonly CuratorService _service;
+    private readonly IMediaEncoder _encoder;
+    private readonly IMediaSourceManager _mediaSources;
 
-    public CuratorController(ILibraryManager library, ILibraryMonitor monitor, IProviderManager providers, IFileSystem fileSystem, ICollectionManager collections, ILogger<CuratorController> logger)
+    public CuratorController(ILibraryManager library, ILibraryMonitor monitor, IProviderManager providers, IFileSystem fileSystem, ICollectionManager collections, ILogger<CuratorController> logger,
+        IMediaEncoder encoder, IMediaSourceManager mediaSources)
     {
+        _encoder = encoder;
+        _mediaSources = mediaSources;
         _collections = collections;
         _library = library;
         _providers = providers;
@@ -159,6 +221,179 @@ public class CuratorController : ControllerBase
         }
 
         return IdentifyQueue.Start(request, _service, _library, _providers, _fileSystem, _logger);
+    }
+
+    /// <summary>
+    /// Metadata Fetcher: the picked result's full metadata (from only its source) and the images the item's enabled image
+    /// sources offer for the result's IDs. Nothing is saved; Save sends the edited fields with IdentifyJobs.
+    /// </summary>
+    [HttpPost("Fetcher/Preview")]
+    public async Task<ActionResult<FetcherPreview>> FetcherPreview([FromBody] FetcherPreviewRequest request)
+    {
+        if (!Guid.TryParse(request.ItemId, out var id) || _library.GetItemById(id) is not { } item || item is not (Movie or Series))
+        {
+            return NotFound();
+        }
+
+        var ct = HttpContext.RequestAborted;
+        var r = request.Result;
+        BaseItem? f = null;
+        try
+        {
+            f = await IdentifyQueue.FetchFromSource(item, r, _providers, _library, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Curator: {Source} metadata preview failed for {Name}", r.SearchProviderName, r.Name);
+        }
+
+        var ids = new Dictionary<string, string>(r.ProviderIds, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in f?.ProviderIds ?? new Dictionary<string, string>())
+        {
+            ids[kv.Key] = kv.Value;
+        }
+
+        var preview = new FetcherPreview
+        {
+            Full = f != null,
+            Edits = new MetadataEdits
+            {
+                Name = string.IsNullOrWhiteSpace(f?.Name) ? r.Name : f.Name,
+                OriginalTitle = f?.OriginalTitle,
+                SortName = f?.ForcedSortName,
+                Year = f?.ProductionYear ?? r.ProductionYear,
+                PremiereDate = (f?.PremiereDate ?? r.PremiereDate)?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                EndDate = f?.EndDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                Overview = f?.Overview ?? r.Overview,
+                Tagline = f?.Tagline,
+                OfficialRating = f?.OfficialRating,
+                CommunityRating = f?.CommunityRating,
+                Genres = f?.Genres ?? Array.Empty<string>(),
+                Studios = f?.Studios ?? Array.Empty<string>(),
+                Tags = f?.Tags ?? Array.Empty<string>(),
+                ProviderIds = ids,
+            },
+        };
+
+        // the result's own poster first (some sources, e.g. AniList, have no image provider of their own)
+        if (!string.IsNullOrWhiteSpace(r.ImageUrl))
+        {
+            preview.Images.Add(new FetcherImage { Type = "Primary", Url = r.ImageUrl, Provider = r.SearchProviderName });
+        }
+
+        // the images are asked for a stand-in carrying the result's IDs: the real item still has its old ones until Save
+        BaseItem probe = item is Series ? new Series() : new Movie();
+        probe.Id = item.Id;
+        probe.Name = preview.Edits.Name;
+        probe.ProductionYear = preview.Edits.Year;
+        probe.Path = item.Path;
+        probe.ParentId = item.ParentId;
+        probe.PreferredMetadataLanguage = item.GetPreferredMetadataLanguage();
+        probe.PreferredMetadataCountryCode = item.GetPreferredMetadataCountryCode();
+        probe.ProviderIds = new Dictionary<string, string>(ids);
+
+        var lang = probe.PreferredMetadataLanguage;
+        var sources = _providers.GetImageProviders(item, new ImageRefreshOptions(new DirectoryService(_fileSystem)) { ImageRefreshMode = MetadataRefreshMode.FullRefresh })
+            .OfType<IRemoteImageProvider>().ToList();
+        var found = await Task.WhenAll(sources.Select(async p =>
+        {
+            try
+            {
+                return (await p.GetImages(probe, ct).ConfigureAwait(false)).ToList();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Curator: {Provider} images failed for the preview of {Name}", p.Name, probe.Name);
+                return new List<RemoteImageInfo>();
+            }
+        })).ConfigureAwait(false);
+
+        var seen = new HashSet<string>(preview.Images.Select(i => i.Url), StringComparer.OrdinalIgnoreCase);
+        var wanted = new[] { ImageType.Primary, ImageType.Backdrop, ImageType.Logo, ImageType.Thumb, ImageType.Banner };
+        foreach (var info in found.SelectMany(x => x)
+            .Where(i => !string.IsNullOrEmpty(i.Url) && wanted.Contains(i.Type))
+            .OrderBy(i => string.Equals(i.Language, lang, StringComparison.OrdinalIgnoreCase) ? 0 : string.IsNullOrEmpty(i.Language) ? 1 : i.Language == "en" ? 2 : 3)
+            .ThenByDescending(i => i.CommunityRating ?? 0))
+        {
+            if (seen.Add(info.Url) && preview.Images.Count(x => x.Type == info.Type.ToString()) < 40)
+            {
+                preview.Images.Add(new FetcherImage
+                {
+                    Type = info.Type.ToString(), Url = info.Url, Thumb = info.ThumbnailUrl, Provider = info.ProviderName,
+                    Language = info.Language, Width = info.Width, Height = info.Height,
+                });
+            }
+        }
+
+        return preview;
+    }
+
+    /// <summary>Episode thumbnails from the videos (a series or a season); returns at once, poll GET ScreenshotJobs/{id}.</summary>
+    [HttpPost("ScreenshotJobs")]
+    public ActionResult<ScreenshotJob> StartScreenshotJob([FromBody] ScreenshotJobRequest request) =>
+        ScreenshotQueue.Start(request, _library, _providers, _encoder, _mediaSources, _logger) is { } job ? job : NotFound();
+
+    [HttpGet("ScreenshotJobs")]
+    public ActionResult<List<ScreenshotJob>> GetRunningScreenshotJobs() => ScreenshotQueue.Running();
+
+    [HttpGet("ScreenshotJobs/{id}")]
+    public ActionResult<ScreenshotJob> GetScreenshotJob([FromRoute] string id) =>
+        ScreenshotQueue.Get(id) is { } job ? job : NotFound();
+
+    [HttpPost("ScreenshotJobs/{id}/Stop")]
+    public ActionResult<ScreenshotJob> StopScreenshotJob([FromRoute] string id) =>
+        ScreenshotQueue.Stop(id) is { } job ? job : NotFound();
+
+    [HttpPost("Fetcher/Season")]
+    public async Task<ActionResult> SaveSeasonMetadata([FromBody] SeasonMetadataRequest request)
+    {
+        if (!Guid.TryParse(request.ItemId, out var id) || _library.GetItemById(id) is not Season season)
+        {
+            return NotFound();
+        }
+
+        var ct = HttpContext.RequestAborted;
+        var locked = season.LockedFields.ToList();
+        void Lock(MetadataField f)
+        {
+            if (!locked.Contains(f))
+            {
+                locked.Add(f);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Name))
+        {
+            season.Name = request.Name.Trim();
+            Lock(MetadataField.Name);
+        }
+
+        season.Overview = string.IsNullOrWhiteSpace(request.Overview) ? null : request.Overview.Trim();
+        Lock(MetadataField.Overview);
+        season.ProductionYear = request.Year;
+        season.PremiereDate = DateTime.TryParse(request.PremiereDate, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var aired) ? aired : null;
+        season.IsLocked = true; // the whole season (year / date / poster too); its episodes still refresh
+        season.LockedFields = locked.ToArray();
+        await season.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(request.ImageUrl))
+        {
+            try
+            {
+                await _providers.SaveImage(season, request.ImageUrl, ImageType.Primary, null, ct).ConfigureAwait(false);
+                await season.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Curator: could not download the poster for season {Name}", season.Name);
+                return Problem("Title saved, but the poster could not be downloaded: " + ex.Message);
+            }
+        }
+
+        _logger.LogInformation("Curator: season {Id} set to {Name}{Poster}", request.ItemId, season.Name,
+            string.IsNullOrWhiteSpace(request.ImageUrl) ? string.Empty : " (new poster)");
+        return NoContent();
     }
 
     /// <summary>Stop a job: force=false finishes the current item and skips the rest; force=true aborts now and rolls back the current item.</summary>
@@ -235,6 +470,10 @@ public class CuratorController : ControllerBase
     /// <summary>Folder-change history, newest first.</summary>
     [HttpGet("History")]
     public ActionResult<List<HistoryEntry>> History() => _service.History();
+
+    /// <summary>Forget the whole folder change history (nothing can be undone afterwards; files stay as they are).</summary>
+    [HttpPost("History/Clear")]
+    public ActionResult<int> ClearHistory() => _service.ClearHistory();
 
     /// <summary>Rewind to just before a history entry: undo it and every applied change after it.</summary>
     [HttpPost("History/{id}/Rewind")]
@@ -435,6 +674,46 @@ public class CuratorController : ControllerBase
 
         _service.SetSeasonOverride(item, request.Season);
         return NoContent();
+    }
+
+    // ------------------------------------------------------------------ collections -> shows with seasons
+    /// <summary>For every collection holding shows (or one): what it becomes as one show (seasons, specials).</summary>
+    [HttpGet("Nest")]
+    public ActionResult<List<NestPlan>> NestPlans([FromQuery] string? collection = null)
+        => new CollectionNest(_library, _providers, _service, _logger).Plans(collection);
+
+    /// <summary>Find the collection's show on TMDB (or use the id given) and compare its seasons with ours.</summary>
+    [HttpPost("Nest/Check")]
+    public async Task<ActionResult<NestPlan>> NestCheck([FromBody] NestCheckRequest request)
+    {
+        try
+        {
+            return await new CollectionNest(_library, _providers, _service, _logger)
+                .Check(request.CollectionId, request.TmdbId, request.Members, request.MainItemId, HttpContext.RequestAborted).ConfigureAwait(false);
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+    }
+
+    /// <summary>Record the layout (combine, seasons, special numbers) and identify the show on TMDB. Nothing moves yet.</summary>
+    [HttpPost("Nest/Apply")]
+    public ActionResult<NestApplyResult> NestApply([FromBody] NestApplyRequest request)
+        => new CollectionNest(_library, _providers, _service, _logger).Apply(request, _fileSystem);
+
+    /// <summary>Switch shows to Jellyfin's standard layout and naming (seasons inside one show).</summary>
+    [HttpPost("Nest/Layout")]
+    public ActionResult<object> NestLayout()
+    {
+        var c = Plugin.Instance!.Configuration;
+        c.SeriesLayout = "nested";
+        c.SeriesFolderTemplate = "{title} ({year})";
+        c.SeasonFolderTemplate = "Season {season:00} - {seasonTitle}";
+        c.EpisodeTemplate = "{title} ({year}) S{season:00}{episodes} {episodeTitle}";
+        Plugin.Instance.SaveConfiguration();
+        _logger.LogInformation("Curator: shows switched to Jellyfin's layout (seasons inside one show)");
+        return new { layout = c.SeriesLayout, show = c.SeriesFolderTemplate, season = c.SeasonFolderTemplate, episode = c.EpisodeTemplate };
     }
 
     /// <summary>Set (or clear) a custom folder name for one movie or series.</summary>

@@ -23,6 +23,8 @@
   <ItemGroup>
     <None Remove="Web\curator.html" />
     <EmbeddedResource Include="Web\curator.html" />
+    <None Remove="Web\client.js" />
+    <EmbeddedResource Include="Web\client.js" />
   </ItemGroup>
 
 </Project>

@@ -34,7 +34,7 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>
     /// Episode file name template. Tokens: {series} (the series folder name), {title}/{originalTitle} (series titles),
-    /// {season}, {episode}, {episodeEnd}, {episodes} ("E05" or "E05-E06"), {episodeTitle}, {seasonTitle}.
+    /// {year} (the show's year), {season}, {episode}, {episodeEnd}, {episodes} ("E05" or "E05-E06"), {episodeTitle}, {seasonTitle}.
     /// A ":" is written as the look-alike "：" because ":" isn't allowed in file names.
     /// </summary>
     public string EpisodeTemplate { get; set; } = "{season}:{title} - {episode:00}";

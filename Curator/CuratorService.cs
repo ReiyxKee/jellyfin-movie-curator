@@ -75,6 +75,9 @@ public class PlanOp
     [JsonPropertyName("itemId")] public string? ItemId { get; set; }
 
     [JsonIgnore] public string? Content { get; set; }
+
+    /// <summary>Change log only: an NFO's text before it was corrected (undo puts it back).</summary>
+    [JsonPropertyName("before")] public string? Before { get; set; }
 }
 
 /// <summary>Preview of what would change for one movie or one series.</summary>
@@ -389,6 +392,10 @@ public class CuratorService
     private static readonly HashSet<string> SubExt = new(StringComparer.OrdinalIgnoreCase)
         { ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup" };
 
+    /// <summary>Audio files: an OP / ED as audio is a theme song (Jellyfin's theme-music folder).</summary>
+    private static readonly HashSet<string> AudioExt = new(StringComparer.OrdinalIgnoreCase)
+        { ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma" };
+
     private static readonly HashSet<string> SidecarExt = new(SubExt, StringComparer.OrdinalIgnoreCase)
         { ".nfo", ".jpg", ".jpeg", ".png", ".webp", ".tbn" };
 
@@ -538,7 +545,7 @@ public class CuratorService
     /// <summary>Subfolder names that mean "part of this show" rather than "another show".</summary>
     private static readonly Regex SeasonLike = new(
         @"^(season|series|s|staffel|saison|temporada)\s*\d+\b|^\d+(st|nd|rd|th)\s+season\b|^specials?$|^第\s*\S+\s*[期季]$|^\d{1,2}$"
-        + @"|^(extras?|bonus|ova|ovas|oad|nced|ncop|nc|menu|bd extras|bluray extras|featurettes|trailers|other|subs?|subtitles)$",
+        + @"|^(extras?|bonus|ova|ovas|oad|nced|ncop|nc|menu|bd extras|bluray extras|featurettes|trailers|other|subs?|subtitles|theme-music|backdrops|interviews)$",
         RegexOptions.IgnoreCase);
 
     private static readonly HashSet<string> GenericWords = new(StringComparer.Ordinal)
@@ -553,6 +560,7 @@ public class CuratorService
     {
         ["extras"] = true, ["trailers"] = true, ["other"] = true, ["behind the scenes"] = true, ["deleted scenes"] = true,
         ["featurettes"] = true, ["interviews"] = true, ["scenes"] = true, ["shorts"] = true, ["clips"] = true, ["samples"] = true,
+        ["theme-music"] = true, ["backdrops"] = true,
     };
 
     /// <summary>Which Jellyfin extras folder a bonus folder belongs in: promos -> trailers/, creditless OP/ED -> other/, rest -> extras/.</summary>
@@ -564,8 +572,45 @@ public class CuratorService
         }
 
         return Regex.IsMatch(name, @"^(cms?|pvs?|trailers?|teasers?|promos?)$", RegexOptions.IgnoreCase) ? "trailers"
-            : Regex.IsMatch(name, @"^(nc|nced|ncop|creditless)$", RegexOptions.IgnoreCase) ? "other"
+            : Regex.IsMatch(name, @"^(nc|nced|ncop|creditless|op|ed|ops|eds|op ?& ?ed|opening|ending)s?$", RegexOptions.IgnoreCase) ? "backdrops"
             : "extras";
+    }
+
+    /// <summary>A show's "Specials" folder: Jellyfin reads it as season 0, so it stays inside the show.</summary>
+    private static readonly Regex SpecialsName = new(@"^specials?$", RegexOptions.IgnoreCase);
+
+    /// <summary>Specials / OVAs among a release folder's files: "..._-_13_(OVA)_...", "SP01", "Special 2".</summary>
+    private static readonly Regex SpecialFile = new(@"(?<![a-z0-9])(ova|oad|sp\d{0,2}|specials?)(?![a-z])", RegexOptions.IgnoreCase);
+
+    /// <summary>Bonus videos among a release folder's files: openings / endings (OP01, ED, NCOP), previews, CMs, menus, trailers.</summary>
+    private static readonly Regex BonusFile = new(
+        @"(?<![a-z0-9])(nc)?(op|ed)\d{0,2}[a-z]?(v\d)?(?![a-z0-9])|(?<![a-z0-9])(ncop|nced|creditless|pv\d*|cm\d*|menu\d*|preview|trailer|teaser)(?![a-z])",
+        RegexOptions.IgnoreCase);
+
+    /// <summary>A release checksum ("[ED9EA2FF]", "(7ED86936)"): never part of the name ("ED" in it isn't an ending).</summary>
+    private static readonly Regex Checksum = new(@"[\[\(][0-9a-f]{8}[\]\)]", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Where a file of a folder merged into its show goes: an episode into the show folder, a special / OVA into its
+    /// Specials/ (season 0), and a bonus video (OP / ED / PV / CM / menu) into the show's extras (or the Specials folder
+    /// outside the library, when one is set). Posters, thumbnails and subtitles carry the same name, so they follow.
+    /// </summary>
+    private static string MergeDir(string showDir, string file, string fromFolder)
+    {
+        var name = Checksum.Replace(System.IO.Path.GetFileNameWithoutExtension(file), " ");
+        if (BonusFile.IsMatch(name))
+        {
+            // Jellyfin's extras folders: trailers, extras, and OP / ED as theme songs (audio) or theme videos (video)
+            var kind = Regex.IsMatch(name, @"(?<![a-z0-9])(pv\d*|cm\d*|preview|trailer|teaser)(?![a-z])", RegexOptions.IgnoreCase) ? "trailers"
+                : Regex.IsMatch(name, @"(?<![a-z0-9])menu\d*(?![a-z])", RegexOptions.IgnoreCase) ? "extras"
+                : AudioExt.Contains(System.IO.Path.GetExtension(file)) ? "theme-music"
+                : "backdrops";
+            return SpecialsRoot is { } root
+                ? System.IO.Path.Combine(root, Safe(System.IO.Path.GetFileName(showDir)), fromFolder)
+                : System.IO.Path.Combine(showDir, kind);
+        }
+
+        return SpecialFile.IsMatch(name) ? System.IO.Path.Combine(showDir, "Specials") : showDir;
     }
 
     /// <summary>Subfolder names that hold a movie, not a season ("The Movie", "劇場版", "Gekijouban").</summary>
@@ -589,7 +634,8 @@ public class CuratorService
     private static List<string>? ContainerChildren(string dir)
     {
         var kids = Directory.GetDirectories(dir)
-            .Where(d => !IsJunk(d) && HasVideosBelow(d) && !ExtrasLike.IsMatch(System.IO.Path.GetFileName(d).Trim()))
+            .Where(d => !IsJunk(d) && HasVideosBelow(d) && !ExtrasLike.IsMatch(System.IO.Path.GetFileName(d).Trim())
+                && !SpecialsName.IsMatch(System.IO.Path.GetFileName(d).Trim()))
             .Where(d => (FolderRuleFor(d) is not { } r || r.Action == "show") && !KeptSeason(d)) // kept here (Stay, a season.nfo...)
             .OrderBy(d => d, StringComparer.Ordinal)
             .ToList();
@@ -787,7 +833,7 @@ public class CuratorService
     {
         ["title"] = item.Name ?? string.Empty,
         ["originalTitle"] = string.IsNullOrWhiteSpace(item.OriginalTitle) ? item.Name ?? string.Empty : item.OriginalTitle,
-        ["year"] = item.ProductionYear,
+        ["year"] = item.ProductionYear ?? item.PremiereDate?.Year, // a TMDB match can come with only its premiere date
         ["tmdb"] = item.ProviderIds.GetValueOrDefault("Tmdb"),
         ["imdb"] = item.ProviderIds.GetValueOrDefault("Imdb"),
         ["tvdb"] = item.ProviderIds.GetValueOrDefault("Tvdb"),
@@ -1294,7 +1340,10 @@ public class CuratorService
             var list = opt.IsSeries ? BuildSeriesPlan(o) : BuildMoviePlan(o);
             foreach (var p in list)
             {
-                p.Ops = move ? p.Ops.Where(x => x.Kind is not ("nfo" or "display")).ToList() : RenameOnly(p.Ops);
+                // moving keeps the episode-numbering NFOs (S2E5...): the season folder a video lands in needs its right number
+                p.Ops = move
+                    ? p.Ops.Where(x => x.Kind is not ("nfo" or "display") || (x.Kind == "nfo" && x.Note is { } nn && Regex.IsMatch(nn, @"^S\d+E\d+"))).ToList()
+                    : RenameOnly(p.Ops);
                 if (opt.Paths is { Count: > 0 } lines)
                 {
                     // "▶ Execute" / "Apply actions": only the changes those lines cause
@@ -1899,7 +1948,10 @@ public class CuratorService
         foreach (var m in members)
         {
             var mDir = m.Path.TrimEnd('/');
-            var custom = CustomSeason(m);
+            // the season set on this folder first (per path: seasons of one show can share their ids, so an id-keyed
+            // override would give them all the same number), then the one set per show
+            var folderSeason = FolderRuleFor(mDir) is { Action: "season", Season: int fsn } ? fsn : (int?)null;
+            var custom = folderSeason ?? CustomSeason(m);
             var hint = members.Count > 1
                 ? SeasonFromName(System.IO.Path.GetFileName(mDir))
                 : SeasonFromName(m.Name, System.IO.Path.GetFileName(mDir), m.OriginalTitle);
@@ -1915,6 +1967,9 @@ public class CuratorService
                 var n = System.IO.Path.GetFileName(d).Trim();
                 return VideoCount(d) == 1 && !ExtrasLike.IsMatch(n) && !JellyfinExtras.ContainsKey(n) && !MovieLike.IsMatch(n);
             });
+            // the show's only video folder, nothing next to it ("Highschool DxD/[Hi10]_Highschool_DxD_[BD_1080p]/"):
+            // a release folder, so its videos belong in the show folder itself
+            var wrapper = subs.Count == 1 && !Directory.EnumerateFiles(mDir).Any(IsVideo);
             foreach (var sub in subs)
             {
                 ctx.Source = sub;
@@ -1925,10 +1980,21 @@ public class CuratorService
                 var action = rule?.Action is "show" or "movies" or "extras" or "episode" or "into" or "newshow" or "trash" ? rule.Action
                     : rule != null ? "season"
                     : ExtrasLike.IsMatch(subName) || JellyfinExtras.ContainsKey(subName) ? "extras"
+                    : SpecialsName.IsMatch(subName) ? "season" // Specials/ = season 0, stays in the show
                     : VideoCount(sub) == 1 && MovieLike.IsMatch(subName) ? "movies"
                     : VideoCount(sub) == 1 && episodeFolderCount >= 2 ? "episode"
+                    : Flat && wrapper && !MovieLike.IsMatch(subName) && !KeptSeason(sub) ? "episode"
                     : Flat && !ExtrasLike.IsMatch(subName) && VideoCount(sub) >= 2 && !KeptSeason(sub) ? "show"
                     : "season";
+                string? showTarget = null;
+                if (action == "show")
+                {
+                    showTarget = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(mDir)!, FlattenName(System.IO.Path.GetFileName(mDir), subName));
+                    if (string.Equals(showTarget, mDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        action = "episode"; // "its own show" would be this very show: merge its videos into it instead
+                    }
+                }
                 subSeasons[sub] = fs;
                 p.SeasonFolders.Add(new SeasonFolderInfo
                 {
@@ -1945,20 +2011,26 @@ public class CuratorService
                 else if (action == "show")
                 {
                     excludedDirs.Add(sub);
-                    var target = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(mDir)!, FlattenName(System.IO.Path.GetFileName(mDir), System.IO.Path.GetFileName(sub)));
-                    Move(p, ctx, sub, target, "dirmove", "flatten");
+                    Move(p, ctx, sub, showTarget!, "dirmove", "flatten");
                 }
                 else if (action == "episode")
                 {
-                    // the video, its subtitles and thumbnails move up into the show folder; the episode folder goes
+                    // the videos, subtitles and thumbnails move up into the show folder (specials / OVAs into its
+                    // Specials/, OP / ED / PVs into its extras); the emptied folder goes
                     excludedDirs.Add(sub); // renamed on the next Adjust folders, once Jellyfin has rescanned them
                     foreach (var f in Directory.EnumerateFiles(sub, "*", SearchOption.AllDirectories).Where(f => !IsJunk(f)).OrderBy(x => x, StringComparer.Ordinal))
                     {
-                        var dst = System.IO.Path.Combine(mDir, System.IO.Path.GetFileName(f));
+                        var into = MergeDir(mDir, f, subName);
+                        var dst = System.IO.Path.Combine(into, System.IO.Path.GetFileName(f));
                         if (File.Exists(dst) || ctx.Taken.Contains(dst))
                         {
                             p.Warnings.Add($"Not moved up, a file with that name is already there: {System.IO.Path.GetRelativePath(mDir, f)}");
                             continue;
+                        }
+
+                        if (into != mDir)
+                        {
+                            MkDirs(p, ctx, into);
                         }
 
                         Move(p, ctx, f, dst, "move", "flatten");
@@ -2087,6 +2159,13 @@ public class CuratorService
                 .Where(e => !excludedFiles.Contains(e.Path) && !excludedDirs.Any(d => IsUnder(e.Path, d)))
                 .Select(e =>
                 {
+                    // a season set by hand wins over Jellyfin's guess (which reads "Bleep - 20-21 (Movie)" as season 20):
+                    // the file's own, then its show folder's
+                    if (FolderRuleFor(e.Path) is { Season: int fileSeason })
+                    {
+                        return (e, fileSeason);
+                    }
+
                     var sub = subSeasons.Keys.FirstOrDefault(d => IsUnder(e.Path, d));
                     if (sub != null && subSeasons[sub].Season is int fs && subSeasons[sub].Source is "custom" or "name" or "jellyfin")
                     {
@@ -2094,7 +2173,7 @@ public class CuratorService
                         return (e, e.ParentIndexNumber is int pn && pn != 1 && subSeasons[sub].Source != "custom" ? pn : fs);
                     }
 
-                    return (e, SeasonFor(e, custom, hint).Season);
+                    return (e, folderSeason ?? SeasonFor(e, custom, hint).Season);
                 })
                 .ToList();
             sources.Add(new SeasonSource(m, mDir, eps));
@@ -2166,6 +2245,25 @@ public class CuratorService
         return p;
     }
 
+    /// <summary>A season was set by hand for this video: on the file itself or on one of its folders.</summary>
+    private static bool ExplicitSeason(string path)
+    {
+        if (FolderRuleFor(path) is { Season: not null })
+        {
+            return true;
+        }
+
+        for (var d = System.IO.Path.GetDirectoryName(path); !string.IsNullOrEmpty(d) && d != "/"; d = System.IO.Path.GetDirectoryName(d))
+        {
+            if (FolderRuleFor(d) is { Action: "season", Season: not null })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static void PlanEpisodes(ItemPlan p, Ctx ctx, Series s, string dir, List<SeasonSource> sources, string seriesFolder, bool renameFiles)
     {
         var all = sources.SelectMany(x => x.Episodes.Select(e => (x.Dir, e.Episode, e.Season))).ToList();
@@ -2185,8 +2283,10 @@ public class CuratorService
 
         // Safety: several Jellyfin season folders ending up as the same season number, or two files with the same
         // season+episode, would give wrong or colliding names. Leave the episodes of such a show alone.
-        var mergedSeasons = numbered.GroupBy(x => x.Season)
-            .Where(g => g.Select(x => x.Episode.SeasonId).Distinct().Count() > 1).Select(g => g.Key).ToList();
+        // (specials from several sources - OVA series - all belong in season 0: only colliding numbers count there)
+        // seasons set by hand (on the file or its folder) are meant: only guessed numbering is checked here
+        var mergedSeasons = numbered.Where(x => !ExplicitSeason(x.Episode.Path)).GroupBy(x => x.Season)
+            .Where(g => g.Key != 0 && g.Select(x => x.Episode.SeasonId).Distinct().Count() > 1).Select(g => g.Key).ToList();
         var duplicates = numbered.GroupBy(x => (x.Season, EpNumber(ctx, x.Episode))).Count(g => g.Count() > 1);
         if (mergedSeasons.Count > 0 || duplicates > 0)
         {
@@ -2211,7 +2311,8 @@ public class CuratorService
         {
             ctx.Source = e.Path;
             var number = EpNumber(ctx, e)!.Value;
-            var end = e.IndexNumberEnd is int x && x > number ? x : (int?)null;
+            // a number set by hand is one episode (Jellyfin's "20-21" guess from the name doesn't apply to it)
+            var end = FolderRuleFor(e.Path)?.Episode == null && e.IndexNumberEnd is int x && x > number ? x : (int?)null;
             var tokens = ItemTokens(s);
             tokens["series"] = seriesFolder;
             tokens["seriesTitle"] = s.Name ?? string.Empty;
@@ -2220,7 +2321,25 @@ public class CuratorService
             tokens["episodeEnd"] = end;
             tokens["episodes"] = "E" + number.ToString(pad, CultureInfo.InvariantCulture)
                 + (end is int en ? "-E" + en.ToString(pad, CultureInfo.InvariantCulture) : string.Empty);
-            tokens["episodeTitle"] = e.Name ?? string.Empty;
+            // no real title (sources without episode data name it after the show or its file): leave it out of the name
+            var epTitle = (e.Name ?? string.Empty).Trim();
+            var fileStem = System.IO.Path.GetFileNameWithoutExtension(e.Path);
+            if (string.Equals(epTitle, s.Name?.Trim(), StringComparison.OrdinalIgnoreCase)
+                || string.Equals(epTitle, fileStem, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(epTitle, s.OriginalTitle?.Trim(), StringComparison.OrdinalIgnoreCase)
+                || Regex.IsMatch(epTitle, @"^(episode|ep\.?|第)\s*\d+\s*(話)?$", RegexOptions.IgnoreCase))
+            {
+                epTitle = string.Empty;
+            }
+
+            // very long titles (several segment titles joined) would make the file name too long for the file system
+            if (epTitle.Length > 80)
+            {
+                var cut = epTitle.LastIndexOf(' ', 80);
+                epTitle = epTitle[..(cut > 40 ? cut : 80)].TrimEnd(' ', '+', '/', '／', '-', ',', '&') + "…";
+            }
+
+            tokens["episodeTitle"] = epTitle;
             // a merged folder's Jellyfin season title is just its folder name, so only use it inside the main folder
             var seasonTitle = srcDir == dir ? SeasonTitle(e) : string.Empty;
             // Jellyfin names a season after its folder when it can't read one ("Himouto! Umaru-chan - Season 2"): not a title
@@ -2232,7 +2351,8 @@ public class CuratorService
             tokens["seasonTitle"] = seasonTitle;
             var stem = System.IO.Path.GetFileNameWithoutExtension(e.Path);
 
-            var seasonName = string.IsNullOrWhiteSpace(seasonTpl) ? string.Empty : Safe(Render(seasonTpl, tokens));
+            // season 0 is always "Specials" (Jellyfin's name for it), whatever the season folder template says
+            var seasonName = string.IsNullOrWhiteSpace(seasonTpl) ? string.Empty : season == 0 ? "Specials" : Safe(Render(seasonTpl, tokens));
             var seasonDir = seasonName.Length == 0 ? dir : System.IO.Path.Combine(dir, seasonName);
             var epTpl = episodeTpl;
             var top = IsUnder(e.Path, dir) && System.IO.Path.GetDirectoryName(e.Path) != dir
@@ -2261,12 +2381,21 @@ public class CuratorService
             var oldDir = System.IO.Path.GetDirectoryName(e.Path)!;
             // Jellyfin couldn't read this episode's number (or read another): tell it with an episode NFO next to the video
             var nfoAt = System.IO.Path.Combine(seasonDir, newStem + ".nfo");
-            if (renameFiles && (e.IndexNumber != number || (e.ParentIndexNumber ?? season) != season)
-                && !File.Exists(System.IO.Path.Combine(oldDir, stem + ".nfo")) && !File.Exists(nfoAt) && !ctx.Taken.Contains(nfoAt))
+            // (also when only moving: Jellyfin reads the number as soon as the file lands in its season folder)
+            var oldNfo = System.IO.Path.Combine(oldDir, stem + ".nfo");
+            if ((e.IndexNumber != number || (e.ParentIndexNumber ?? season) != season) && !ctx.Taken.Contains(nfoAt))
             {
-                ctx.Taken.Add(nfoAt);
-                // written after the video's own move below (nfo ops run in order)
-                pendingNfos.Add(new PlanOp { Kind = "nfo", To = nfoAt, Note = $"S{season}E{number}", Content = EpisodeNfo(season, number, end), Source = e.Path });
+                if (!File.Exists(oldNfo) && !File.Exists(nfoAt))
+                {
+                    ctx.Taken.Add(nfoAt);
+                    // written after the video's own move below (nfo ops run in order)
+                    pendingNfos.Add(new PlanOp { Kind = "nfo", To = nfoAt, Note = $"S{season}E{number}", Content = EpisodeNfo(season, number, end), Source = e.Path });
+                }
+                else if (File.Exists(oldNfo) && FixedEpisodeNfo(oldNfo, season, number, end) is { } fixedNfo)
+                {
+                    // its own NFO (moved along with it) says another number: corrected after the move
+                    pendingNfos.Add(new PlanOp { Kind = "nfo", To = nfoAt, Note = $"S{season}E{number} (fixed)", Content = fixedNfo, Source = e.Path });
+                }
             }
 
             if (oldDir == seasonDir && stem == newStem)
@@ -2397,6 +2526,16 @@ public class CuratorService
         if (!string.IsNullOrEmpty(item.OriginalTitle))
         {
             x.Add(new XElement("originaltitle", item.OriginalTitle));
+        }
+
+        if (!string.IsNullOrEmpty(item.ForcedSortName))
+        {
+            x.Add(new XElement("sorttitle", item.ForcedSortName));
+        }
+
+        if (!string.IsNullOrEmpty(item.Tagline))
+        {
+            x.Add(new XElement("tagline", item.Tagline));
         }
 
         if (item.ProductionYear is int y)
@@ -2675,6 +2814,38 @@ public class CuratorService
     }
 
     /// <summary>An episode NFO with just its season / episode number (the rest still comes from the metadata source).</summary>
+    /// <summary>
+    /// An episode NFO with the right season / episode, keeping the rest of it (title, plot...); null when it already says
+    /// so. One that can't be read is replaced by a plain numbering NFO.
+    /// </summary>
+    private static string? FixedEpisodeNfo(string path, int season, int episode, int? episodeEnd)
+    {
+        try
+        {
+            var doc = XDocument.Load(path);
+            var root = doc.Root;
+            if (root == null)
+            {
+                return EpisodeNfo(season, episode, episodeEnd);
+            }
+
+            string? Get(string n) => root.Element(n)?.Value.Trim();
+            if (Get("season") == season.ToString(CultureInfo.InvariantCulture) && Get("episode") == episode.ToString(CultureInfo.InvariantCulture))
+            {
+                return null;
+            }
+
+            root.SetElementValue("season", season);
+            root.SetElementValue("episode", episode);
+            root.SetElementValue("episodenumberend", episodeEnd);
+            return (doc.Declaration?.ToString() + "\n" + root).TrimStart('\n');
+        }
+        catch (Exception)
+        {
+            return EpisodeNfo(season, episode, episodeEnd);
+        }
+    }
+
     private static string EpisodeNfo(int season, int episode, int? episodeEnd) =>
         new XDocument(new XElement("episodedetails",
             new XElement("season", season),
@@ -2839,9 +3010,13 @@ public class CuratorService
             return;
         }
 
+        // a movie's item path is its video file, not its folder: a folder counts once Jellyfin lists it or a video in it
+        bool Listed(string p) => _library.FindByPath(p, null) is not null
+            || (Directory.Exists(p) && Directory.EnumerateFiles(p).Where(IsVideo).Any(f => _library.FindByPath(f, false) is not null));
+
         for (var i = 0; i < 60; i++)
         {
-            var missing = targets.Count(p => _library.FindByPath(p, null) is null);
+            var missing = targets.Count(p => !Listed(p));
             if (missing == 0)
             {
                 return;
@@ -3227,7 +3402,9 @@ public class CuratorService
                 await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
             }
 
-            if (item is Series)
+            // locking a show locks the show only: its seasons / episodes stay refreshable, or they'd never read their
+            // numbers (episode NFOs) and titles. Unlocking also unlocks them (shows locked with the old behaviour).
+            if (item is Series && !locked)
             {
                 // a show's seasons / episodes (hundreds of writes for long shows): in the background, so the request
                 // returns at once (a reverse proxy gives up after ~60 s)
@@ -3333,6 +3510,7 @@ public class CuratorService
             foreach (var op in plan.Ops)
             {
                 report?.Invoke(++n, total, $"{plan.Title}: {op.Kind} {System.IO.Path.GetFileName(op.To)}");
+                string? before = null;
                 try
                 {
                     switch (op.Kind)
@@ -3354,7 +3532,10 @@ public class CuratorService
                             Directory.Delete(op.To);
                             break;
                         case "nfo":
-                            if (File.Exists(op.To)) continue;
+                            // a correction ("S0E13 (fixed)") rewrites the episode NFO that moved along; others never overwrite
+                            var fix = op.Note?.EndsWith("(fixed)", StringComparison.Ordinal) == true;
+                            if (File.Exists(op.To) && !fix) continue;
+                            before = fix && File.Exists(op.To) ? File.ReadAllText(op.To) : null;
                             File.WriteAllText(op.To, op.Content, new UTF8Encoding(false));
                             break;
                         case "display":
@@ -3362,7 +3543,7 @@ public class CuratorService
                             break;
                     }
 
-                    log.Add(new PlanOp { Kind = op.Kind, From = op.From, To = op.To, ItemId = op.ItemId });
+                    log.Add(new PlanOp { Kind = op.Kind, From = op.From, To = op.To, ItemId = op.ItemId, Note = op.Note, Before = before });
                     Touched(op);
                     result.Done++;
                 }
@@ -3389,9 +3570,54 @@ public class CuratorService
             _logger.LogInformation("Curator: applied {Count} changes, log {Log}", log.Count, path);
             ScanOrDefer(log.Count);
             await WaitForJellyfin(log, report).ConfigureAwait(false);
+            if (opt.IsSeries)
+            {
+                UnlockEpisodesLater(selected.Select(p => string.IsNullOrEmpty(p.FinalPath) ? p.Path : p.FinalPath).ToList());
+            }
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Episodes Jellyfin re-creates under a locked show (moved / renamed files are new items) come back locked, and a
+    /// locked episode is never refreshed: no number from its NFO, no title. A show's lock is meant for the show only,
+    /// so a few minutes after a folder job (once Jellyfin has listed the new files) its seasons / episodes are unlocked.
+    /// </summary>
+    private void UnlockEpisodesLater(List<string> showPaths)
+    {
+        _ = WorkQueue.Enqueue("unlock-" + Guid.NewGuid().ToString("N"), async () =>
+        {
+            await Task.Delay(TimeSpan.FromMinutes(3)).ConfigureAwait(false);
+            var n = 0;
+            foreach (var path in showPaths.Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.Ordinal))
+            {
+                try
+                {
+                    if (_library.FindByPath(path, true) is not Series show)
+                    {
+                        continue;
+                    }
+
+                    foreach (var c in _library.GetItemList(new InternalItemsQuery { AncestorIds = new[] { show.Id }, Recursive = true })
+                        .Where(c => c.IsLocked && c is Season or Episode))
+                    {
+                        c.IsLocked = false;
+                        await c.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
+                        n++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Curator: could not unlock the episodes of {Path}", path);
+                }
+            }
+
+            if (n > 0)
+            {
+                _logger.LogInformation("Curator: unlocked {Count} season(s) / episode(s) re-created under locked shows", n);
+            }
+        });
     }
 
     private static readonly Regex LogName = new(@"^apply-(\d{8})-(\d{6})$");
@@ -3545,7 +3771,15 @@ public class CuratorService
                 switch (op.Kind)
                 {
                     case "nfo":
-                        File.Delete(op.To);
+                        if (op.Before != null)
+                        {
+                            File.WriteAllText(op.To, op.Before, new UTF8Encoding(false)); // a corrected NFO: back to what it said
+                        }
+                        else
+                        {
+                            File.Delete(op.To);
+                        }
+
                         break;
                     case "move":
                         Rename(op.To, op.From, false);
@@ -3576,6 +3810,35 @@ public class CuratorService
         File.Move(file, System.IO.Path.ChangeExtension(file, ".undone"));
         result.Log = file;
         return result;
+    }
+
+    /// <summary>
+    /// Forget every folder change log (applied and undone): the history is empty and nothing can be undone any more.
+    /// Files and folders stay as they are. Returns how many logs were removed.
+    /// </summary>
+    public int ClearHistory()
+    {
+        if (!Directory.Exists(LogDir))
+        {
+            return 0;
+        }
+
+        var n = 0;
+        foreach (var f in Directory.GetFiles(LogDir, "apply-*.*"))
+        {
+            try
+            {
+                File.Delete(f);
+                n++;
+            }
+            catch (IOException ex)
+            {
+                _logger.LogWarning(ex, "Curator: could not delete apply log {File}", f);
+            }
+        }
+
+        _logger.LogInformation("Curator: history cleared ({Count} change log(s) removed)", n);
+        return n;
     }
 
     /// <summary>Keep only the newest UndoHistoryLimit apply logs (undone ones count too); -1 keeps everything.</summary>

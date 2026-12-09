@@ -73,6 +73,14 @@
   #MovieCuratorPage .mc-dock .mc-progress-track { flex: 0 0 9em; }
   #MovieCuratorPage .mc-dock-title { font-size: .82em; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 30%; }
   #MovieCuratorPage .mc-filters > summary.mc-active { border-color: #00a4dc; }
+  /* row 3 is one fixed line: select all | search (takes the rest) | filters - never wraps, whatever row 2 does */
+  #MovieCuratorPage .mc-row3 { flex-wrap: nowrap; }
+  #MovieCuratorPage .mc-row3 > * { flex: 0 0 auto; }
+  #MovieCuratorPage .mc-row3 #mcFilter { flex: 1 1 auto; min-width: 0; width: auto; }
+  #MovieCuratorPage .mc-row3 .mc-all { white-space: nowrap; }
+  #MovieCuratorPage .mc-row4 { margin-top: 0; }
+  /* the filters button ends row 3, so its list opens leftwards from its right edge and stays on the screen */
+  #MovieCuratorPage .mc-filters .mc-sources-list { left: auto; right: 0; }
   /* the filter list never runs off the window (it scrolls itself), and an empty list still leaves room under it */
   #MovieCuratorPage .mc-filters .mc-sources-list { max-height: 70vh; overflow-y: auto; overscroll-behavior: contain; }
   #MovieCuratorPage #mcList { min-height: 60vh; }
@@ -135,6 +143,7 @@
   /* modals */
   #MovieCuratorPage .mc-modal { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.6); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 1em; overflow: auto; }
   #MovieCuratorPage .mc-modal[hidden] { display: none; }
+  #MovieCuratorPage [hidden] { display: none !important; } /* Jellyfin's button styles set display, which beats hidden */
   #MovieCuratorPage .mc-dialog { background: var(--mc-bg); border: 1px solid var(--mc-line); border-radius: 8px; width: min(900px, 100%); padding: 1em 1.2em; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
   #MovieCuratorPage .mc-dialog h3 { margin: 0 0 .6em; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5em 1em; }
   #MovieCuratorPage .mc-dialog h3 > span:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -171,6 +180,9 @@
     #MovieCuratorPage .mc-dialog.mc-split { max-height: 96vh; }
     #MovieCuratorPage .mc-modal { padding: 2vh .5em; }
     #MovieCuratorPage .mc-sep { display: none; }
+    /* phones: "Select all" shrinks to its checkbox + count so the search keeps its room */
+    #MovieCuratorPage .mc-row3 { gap: .5em; }
+    #MovieCuratorPage .mc-row3 .mc-all { font-size: .8em; }
 
   }
 </style>
@@ -208,20 +220,23 @@
       <button is="emby-button" type="button" class="raised mc-btn button-submit" id="mcMoveFolders" title="Put the selected items' folders and videos where the tree says (new folders, up, Specials, Movies, group with): nothing is renamed"><span>📁 Move folders</span></button>
       <button is="emby-button" type="button" class="raised mc-btn" id="mcRenameFiles" title="Rename the selected items' folders and files by the naming rules (plus NFOs / titles): nothing changes place"><span>✏ Rename files</span></button>
       <button is="emby-button" type="button" class="raised mc-btn" id="mcCombine" title="Treat the selected series folders as one show (merged as seasons)"><span>🔗 Combine selected</span></button>
+      <button is="emby-button" type="button" class="raised mc-btn mc-series-only" id="mcNestOpen" title="Turn each collection of shows into one show with seasons (Jellyfin's standard layout), checked against TMDB"><span>📚 Collections → seasons</span></button>
+      <button is="emby-button" type="button" class="raised mc-btn mc-series-only" id="mcShotsOpen" title="Thumbnails for every episode of the selected shows: one frame from each episode's video"><span>📷 Episode screenshots</span></button>
       <button is="emby-button" type="button" class="raised mc-btn" id="mcVerifySel" title="Confirm the current match of the selected items"><span>✓ Mark verified</span></button>
       <button is="emby-button" type="button" class="raised mc-btn" id="mcUnverifySel" title="Remove the ✓ verified mark from the selected items"><span>Unmark verified</span></button>
-      <button is="emby-button" type="button" class="raised mc-btn" id="mcLockSel" title="Lock the metadata so Jellyfin doesn't change it"><span>🔒 Lock</span></button>
+      <button is="emby-button" type="button" class="raised mc-btn" id="mcLockSel" title="Lock the show's metadata (title, poster, ids) so Jellyfin doesn't change it; its episodes stay updatable"><span>🔒 Lock</span></button>
       <button is="emby-button" type="button" class="raised mc-btn" id="mcUnlockSel" title="Unlock the metadata"><span>🔓 Unlock</span></button>
     </div>
-    <!-- row 3: list header -->
+    <!-- row 3: list header - one fixed line (select all, search, filters) that never wraps; row 2 above can grow and
+         only pushes it down -->
     <div class="mc-bar mc-row3">
       <label class="mc-all" title="Select / clear all rows currently shown (respects the filters)">
         <input type="checkbox" id="mcSelectAllBox" style="transform:scale(1.25)"> <span id="mcSelectAllLabel">Select all</span></label>
-      <input type="search" class="mc-text" id="mcFilter" placeholder="Search name or path" style="min-width:min(14em, 100%)">
+      <input type="search" class="mc-text" id="mcFilter" placeholder="Search name or path">
       <span id="mcFilterMenu"></span>
-      <label class="mc-all" title="Shows / movies not in a collection first, then one foldable frame per collection">
-        <input type="checkbox" id="mcGroupColl"> 📚 Group by collection</label>
-      <span class="mc-meta" id="mcCollAll" hidden><a class="mc-link" data-fold="open">Expand all</a> · <a class="mc-link" data-fold="close">Collapse all</a></span>
+    </div>
+    <!-- row 4: the list's count (grouping by collection and expand / collapse live in Filters -> View) -->
+    <div class="mc-bar mc-row4">
       <span class="mc-summary mc-push" id="mcSummary">Loading…</span>
     </div>
   </div>
@@ -329,12 +344,50 @@
   </div>
 
   <!-- ============================================================ folder change history -->
+  <div class="mc-modal" id="mcNest" hidden>
+    <div class="mc-dialog mc-split">
+      <div class="mc-dialog-head">
+      <h3><span>📚 Collections → shows with seasons</span>
+        <span class="mc-bar" style="margin:0">
+          <button is="emby-button" type="button" class="raised mc-btn mc-close"><span>Close</span></button>
+        </span></h3>
+      <p class="mc-meta" style="margin:0">Each collection becomes <b>one show</b> in Jellyfin's standard layout: its TV entries are the seasons
+        (in air order), OVAs / specials go to <b>Specials</b> (season 0, numbered on from each other), movies stay where they are.
+        <b>Check on TMDB</b> finds the show and compares every season's episode count; <b>Apply</b> records the layout and identifies
+        the show on TMDB. Nothing moves until you select the show and run <b>📁 Move folders</b>, then <b>✏ Rename files</b>.</p>
+      <div id="mcNestLayout" class="mc-bar" style="margin:.4em 0 0"></div>
+      <div class="mc-bar" style="margin:.4em 0 0">
+        <input class="mc-text" id="mcNestFilter" placeholder="Filter collections" style="flex:1">
+        <label><input type="checkbox" id="mcNestSingles"> also collections with one show</label>
+      </div>
+      </div>
+      <div class="mc-dialog-body"><div id="mcNestList"><p class="mc-meta">Loading…</p></div></div>
+    </div>
+  </div>
+  <!-- ============================================================ episode screenshots (selected shows) -->
+  <div class="mc-modal" id="mcShots" hidden>
+    <div class="mc-dialog">
+      <div class="mc-dialog-head">
+      <h3><span>📷 Episode screenshots<span class="mc-where" style="display:block;font-weight:normal">One frame from each episode's video becomes its thumbnail. Runs on the server, one show at a time: you can close this window.</span></span>
+        <span class="mc-bar" style="margin:0"><button is="emby-button" type="button" class="raised mc-btn mc-close"><span>Close</span></button></span></h3>
+      <div class="mc-bar" style="margin:.6em 0">
+        <select class="mc-text" id="mcShotsMode"><option value="missing">Only episodes without an image</option><option value="all">Replace every episode image</option></select>
+        <label>Frame at <input class="mc-text" id="mcShotsPct" type="number" value="10" min="1" max="95" step="1" style="width:4.5em"> % of each episode</label>
+        <button is="emby-button" type="button" class="raised button-submit mc-btn" id="mcShotsStart"><span>Start</span></button>
+        <button is="emby-button" type="button" class="raised mc-btn" id="mcShotsStop" hidden><span>■ Stop all</span></button>
+      </div>
+      </div>
+      <div class="mc-dialog-body"><div id="mcShotsList"></div></div>
+    </div>
+  </div>
+
   <div class="mc-modal" id="mcHistory" hidden>
     <div class="mc-dialog mc-split">
       <div class="mc-dialog-head">
       <h3><span>🕘 Folder change history</span>
         <span class="mc-bar" style="margin:0">
           <button is="emby-button" type="button" class="raised mc-btn" id="mcHistUndoLast"><span>Undo last change</span></button>
+          <button is="emby-button" type="button" class="raised mc-btn" id="mcHistClear" title="Forget every logged change: nothing can be undone afterwards (your files stay as they are)"><span>🧹 Clear history</span></button>
           <button is="emby-button" type="button" class="raised mc-btn mc-close"><span>Close</span></button>
         </span></h3>
       <p class="mc-meta" style="margin:0">Newest first. <b>Rewind</b> undoes that change and every change after it, so the library goes back to how it
@@ -704,9 +757,9 @@
   /** The actions that apply to a line, for its dropdown. */
   function lineActions(kind, depth, series) {
     var o = [['stay', '• Stay']];
+    if (series) o.push(['newshow', '📦 Move to new show…']); // creating something: right under the default
     if (series && kind === 'dir' && depth === 1) { o.push(['show', '⬆ Own show']); o.push(['episode', '📥 Merge into show']); }
-    if (series) o.push(['newshow', '📦 Move to new show…']);
-    else if (depth >= 2 || (!series && kind === 'dir')) o.push(['up', '⬆ Move up']);
+    if (!series && (depth >= 2 || kind === 'dir')) o.push(['up', '⬆ Move up']);
     o.push(['extras', specialsFolder ? '🎁 Specials' : '🎁 Jellyfin extra'], ['movies', '🎬 Movie'], ['trash', '🗑 Delete']);
     return o;
   }
@@ -810,8 +863,8 @@
     var acts = paths.map(lineActionOf);
     var same = acts.every(function (a) { return a === acts[0]; });
     var list = [['', same ? 'Set action…' : '(mixed: each line keeps its own)']].concat(type === 'series' ? [['@rename', '✏ Rename'], ['@seasonname', '🔍 Identify season name']] : [],
-      [['stay', '• Stay'], ['up', '⬆ Move up / own show'], ['episode', '📥 Merge into show']].concat(type === 'series' ? [['newshow', '📦 Move to new show…']] : [],
-        [['extras', specialsFolder ? '🎁 Specials' : '🎁 Jellyfin extra'], ['movies', '🎬 Movie'], ['trash', '🗑 Delete']]));
+      [['stay', '• Stay']].concat(type === 'series' ? [['newshow', '📦 Move to new show…']] : [],
+        [['up', '⬆ Move up / own show'], ['episode', '📥 Merge into show'], ['extras', specialsFolder ? '🎁 Specials' : '🎁 Jellyfin extra'], ['movies', '🎬 Movie'], ['trash', '🗑 Delete']]));
     var holder = $('#mcLineSetWrap');
     holder.innerHTML = actionSelect(lineBarInto ? 'into' : same ? acts[0] : '', null, list, type === 'series' ? { path: '/' } : null, 'mc-line-set', 'mc-line-into');
     $('#mcLineRun').title = same ? 'Run the selected action of these lines now (logged: undo in 🕘 History)'
@@ -1183,9 +1236,10 @@
     var mine = p.collections || [];
     return '<select class="mc-text mc-root-coll" title="Group it with others: put it in a collection (shown together as one frame)">' +
       '<option value="">📚 Group with…</option>' +
+      // actions first (always in the same place, however long the list), then the collections A-Z
+      '<option value="+">＋ New collection…</option><option disabled>──────────</option>' +
       Object.keys(names).sort(function (a, b) { return a.localeCompare(b); }).filter(function (c) { return mine.indexOf(c) < 0; })
-        .map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') +
-      '<option value="+">＋ New collection…</option></select>';
+        .map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') + '</select>';
   }
   function treeBlock(p) {
     if (!p.treeRoot) return '';
@@ -1343,6 +1397,9 @@
       (on.length ? ' (' + on.length + ')' : '') + ' ▾</summary><div class="mc-sources-list">' +
       '<div class="mc-filter-top"><span>' + (on.length ? on.length + ' active' : 'No filters on') + '</span>' +
       '<a class="mc-link mc-filter-clear' + (on.length ? '' : ' mc-dim') + '" title="Turn all filters off">Reset</a></div>' +
+      '<h4>View</h4><label title="Shows / movies not in a collection first, then one foldable frame per collection">' +
+        '<input type="checkbox" class="mc-view-group"' + (groupColl ? ' checked' : '') + '> 📚 Group by collection</label>' +
+      (groupColl ? '<div class="mc-meta" style="padding:.15em 0 .3em 1.6em"><a class="mc-link" data-fold="open">Expand all</a> · <a class="mc-link" data-fold="close">Collapse all</a></div>' : '') +
       defs.map(function (d) {
         var head = d.group !== lastGroup ? '<h4>' + esc(d.group) + '</h4>' : '';
         lastGroup = d.group;
@@ -1352,6 +1409,13 @@
     if (wasOpen) $('#mcFilterMenu details').open = true;
   }
   $('#mcFilterMenu').addEventListener('change', function (e) {
+    if (e.target.classList.contains('mc-view-group')) {
+      groupColl = e.target.checked;
+      try { localStorage.setItem('mcGroupColl', groupColl ? '1' : '0'); } catch (err) { /* not remembered */ }
+      renderFilterMenu();
+      render();
+      return;
+    }
     if (!e.target.classList.contains('mc-filter')) return;
     var key = e.target.value, on = activeFilters[type];
     var def = FILTERS[type].filter(function (d) { return d.key === key; })[0];
@@ -1373,6 +1437,14 @@
     list.style.maxHeight = Math.max(160, window.innerHeight - list.getBoundingClientRect().top - 12) + 'px';
   }, true);
   $('#mcFilterMenu').addEventListener('click', function (e) {
+    var fold = e.target.closest('[data-fold]');
+    if (fold) {
+      if (fold.getAttribute('data-fold') === 'open') collapsed = {};
+      else plans.forEach(function (p) { (p.collections || []).forEach(function (c) { collapsed[c] = true; }); });
+      saveCollapsed();
+      render();
+      return;
+    }
     if (!e.target.closest('.mc-filter-clear') || !activeFilters[type].length) return;
     activeFilters[type] = [];
     saveFilters();
@@ -1399,7 +1471,8 @@
     box.checked = shown.length > 0 && shownSel === shown.length;
     box.indeterminate = shownSel > 0 && shownSel < shown.length;
     box.disabled = !shown.length;
-    $('#mcSelectAllLabel').textContent = 'Select all' + (shown.length !== plans.length ? ' shown (' + shown.length + ')' : '');
+    var filtered = shown.length !== plans.length, narrow = window.innerWidth <= 700; // phones: short, the search keeps its room
+    $('#mcSelectAllLabel').textContent = narrow ? 'All' + (filtered ? ' (' + shown.length + ')' : '') : 'Select all' + (filtered ? ' shown (' + shown.length + ')' : '');
     $('#mcSummary').textContent = noun(plans.length) + ' · ' + c.sus + ' to check · ' + c.lock + ' locked · ' + c.ops + ' with folder changes' +
       (scan && scan.pending ? ' · ' + scan.pending + ' folder change(s) waiting for a library scan (moved items reappear after scanning)' : '');
     // row 2: each action shows only when it applies to some selected row, with how many
@@ -1420,12 +1493,14 @@
       : 'Treat the selected series folders as one show (merged as seasons)';
     act('#mcVerifySel', '✓ Mark verified', count(function (p) { return !p.verified; }));
     act('#mcUnverifySel', 'Unmark verified', count(function (p) { return p.verified; }));
+    act('#mcShotsOpen', '📷 Episode screenshots', type === 'series' ? n : 0);
     act('#mcLockSel', '🔒 Lock', count(function (p) { return !p.locked; }));
     act('#mcUnlockSel', '🔓 Unlock', count(function (p) { return p.locked; }));
     $('#mcSelInfo').innerHTML = n ? '<b>' + noun(n) + ' selected</b> · <a class="mc-link" id="mcSelClear">clear</a>' : 'Select rows below to act on them';
   }
 
-  function groupByCollection() { return $('#mcGroupColl').checked; }
+  var groupColl = true; // Filters -> View -> Group by collection (remembered in this browser)
+  function groupByCollection() { return groupColl; }
   /** The folder grouping this row (a folder between it and the library root), or null. */
   function groupOf(p) {
     var own = p.treeRoot || (p.kind === 'movie' ? p.path.slice(0, p.path.lastIndexOf('/')) : null);
@@ -1457,7 +1532,6 @@
     // emptied show folders (no episode files left) first, so they're easy to clean up
     var rows = visible(), html;
     rows = rows.filter(function (p) { return p.empty; }).concat(rows.filter(function (p) { return !p.empty; }));
-    $('#mcCollAll').hidden = !groupByCollection();
     if (groupByCollection()) {
       // not in a collection first, then one frame per collection (A-Z)
       var groups = {}, rest = [];
@@ -1474,23 +1548,11 @@
     summary();
   }
   // on unless you switched it off (remembered in this browser)
-  try { $('#mcGroupColl').checked = localStorage.getItem('mcGroupColl') !== '0'; } catch (e) { $('#mcGroupColl').checked = true; }
-  $('#mcGroupColl').addEventListener('change', function () {
-    try { localStorage.setItem('mcGroupColl', groupByCollection() ? '1' : '0'); } catch (e) { /* not remembered */ }
-    render();
-  });
+  try { groupColl = localStorage.getItem('mcGroupColl') !== '0'; } catch (e) { groupColl = true; }
   $('#mcList').addEventListener('click', function (e) {
     if (!e.target.closest('.mc-cframe-fold')) return;
     var c = e.target.closest('.mc-cframe').getAttribute('data-coll');
     if (collapsed[c]) delete collapsed[c]; else collapsed[c] = true;
-    saveCollapsed();
-    render();
-  });
-  $('#mcCollAll').addEventListener('click', function (e) {
-    var all = e.target.closest('[data-fold]');
-    if (!all) return;
-    if (all.getAttribute('data-fold') === 'open') collapsed = {};
-    else plans.forEach(function (p) { (p.collections || []).forEach(function (c) { collapsed[c] = true; }); });
     saveCollapsed();
     render();
   });
@@ -1751,6 +1813,20 @@
     return hit && hit.itemId;
   }
 
+  /** "&identify=<id>": the "Identify (Curator)" entry of an item's ⋯ menu sent us here: open its Identify window. */
+  var pendingIdentify = null;
+  function openPendingIdentify() {
+    var id = pendingIdentify;
+    if (!id) return;
+    pendingIdentify = null;
+    var known = itemById(id);
+    (known ? Promise.resolve() : http('GET', 'Items/' + id).then(function (it) {
+      lineItems[id] = { itemId: id, jellyfinName: it.Name, kind: it.Type === 'Series' ? 'series' : 'movie',
+        path: it.Path, providerIds: it.ProviderIds || {}, ops: [], warnings: [] };
+    })).then(function () { openIdentify(id); })
+      .catch(function (e) { Dashboard.alert('Could not open Identify for that item: ' + e.message); });
+  }
+
   function load() {
     loadCollections().then(function () { if (plans.length) render(); }); // all collections, for both tabs
     $('#mcSummary').textContent = 'Loading…';
@@ -1767,6 +1843,7 @@
         render();
         progress('#mcProgress', null);
         loadScan();
+        openPendingIdentify();
       })
       .catch(function (e) { $('#mcSummary').textContent = 'Failed to load: ' + e.message; progress('#mcProgress', null); });
   }
@@ -1787,8 +1864,132 @@
   });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    var top = ['#mcIdentify', '#mcBatch', '#mcHistory', '#mcNaming'].filter(function (s) { return !$(s).hidden; })[0];
+    var top = ['#mcIdentify', '#mcBatch', '#mcHistory', '#mcNaming', '#mcNest', '#mcShots'].filter(function (s) { return !$(s).hidden; })[0];
     if (top) hideModal(top);
+  });
+
+  // ---------------------------------------------------------------- collections -> shows with seasons
+  var nestPlans = [];
+  var NEST_STATUS = { ok: '✔', different: '✖', missing: '✖', unknown: '?' };
+  function nestLayoutBar() {
+    var nested = layout === 'nested';
+    $('#mcNestLayout').innerHTML = nested
+      ? '<span class="mc-tag info">Layout: seasons inside one show (Jellyfin standard)</span>'
+      : '<span class="mc-tag warn">Layout is still "each season as its own show"</span>' +
+        '<button type="button" class="mc-node-btn" id="mcNestSwitch" title="Seasons inside one show; folders \'Title (Year)\', \'Season 01 - Title\', files \'Title (Year) S01E01 Episode\'">Switch to Jellyfin\'s layout &amp; naming</button>';
+  }
+  function nestCard(p, i) {
+    var max = Math.max(1, p.members.length);
+    var rows = p.members.map(function (m, j) {
+      var opts = '<option value=""' + (m.season == null ? ' selected' : '') + '>Leave out</option>' +
+        '<option value="0"' + (m.season === 0 ? ' selected' : '') + '>Specials (S0)</option>';
+      for (var s = 1; s <= max; s++) opts += '<option value="' + s + '"' + (m.season === s ? ' selected' : '') + '>Season ' + s + '</option>';
+      return '<tr data-j="' + j + '">' +
+        '<td><input type="radio" name="mcNestMain' + i + '" class="mc-nest-main" title="The show the others go into"' + (p.mainItemId === m.itemId ? ' checked' : '') + '></td>' +
+        '<td>' + esc(m.name) + '<div class="mc-meta">' + esc(m.path) + '</div></td>' +
+        '<td>' + esc(m.kind === 'special' ? 'OVA / special' : m.kind === 'movie' ? 'movie' : 'TV') + '</td>' +
+        '<td>' + esc(m.premiere || '') + '</td><td>' + m.episodes + '</td>' +
+        '<td><select class="mc-text mc-nest-season">' + opts + '</select></td>' +
+        '<td><input class="mc-text mc-nest-first" type="number" min="1" style="width:4.5em" title="Specials: number of its first episode in season 0" value="' +
+          (m.firstEpisode != null ? m.firstEpisode : '') + '"' + (m.season === 0 ? '' : ' hidden') + '></td></tr>';
+    }).join('');
+    var checks = (p.checks || []).map(function (c) {
+      return '<span class="mc-tag ' + (c.status === 'ok' ? 'info' : 'warn') + '" title="' + esc(c.note || '') + '">' +
+        (NEST_STATUS[c.status] || '?') + ' ' + (c.season === 0 ? 'Specials' : 'S' + c.season) + ': ' + c.ours + (c.note ? ' – ' + esc(c.note) : '') + '</span>';
+    }).join(' ');
+    return '<div class="mc-nest-card" data-i="' + i + '" style="border:1px solid var(--mc-line);border-radius:6px;padding:.5em .7em;margin:.5em 0">' +
+      '<div class="mc-bar" style="margin:0"><b style="flex:1">' + esc(p.collection) + '</b>' +
+        (p.applied ? '<span class="mc-tag info">✔ applied: now select the show → 📁 Move folders, then ✏ Rename files</span>' : '') + '</div>' +
+      '<table class="mc-nest-table" style="width:100%;border-collapse:collapse;font-size:.9em"><tr class="mc-meta"><th></th><th style="text-align:left">Show</th><th>Kind</th><th>Aired</th><th>Eps</th><th>Becomes</th><th>From ep.</th></tr>' + rows + '</table>' +
+      '<div class="mc-bar" style="margin:.4em 0 0">TMDB id <input class="mc-text mc-nest-tmdb" style="width:7em" value="' + esc(p.tmdbId || '') + '" placeholder="search">' +
+        (p.tmdbId ? '<a class="mc-link" target="_blank" href="https://www.themoviedb.org/tv/' + encodeURIComponent(p.tmdbId) + '/seasons">' + esc((p.tmdbName || 'TMDB') + (p.tmdbYear ? ' (' + p.tmdbYear + ')' : '')) + ' ↗</a>' : '') +
+        '<button type="button" class="mc-node-btn mc-nest-check">🔎 Check on TMDB</button>' +
+        '<button type="button" class="mc-node-btn mc-nest-apply"' + (p.applied ? ' disabled' : '') + '>✔ Apply</button>' +
+        '<span class="mc-meta mc-nest-status"></span></div>' +
+      (checks ? '<div style="margin-top:.3em">' + checks + (p.ready ? ' <b>All seasons match TMDB.</b>' : '') + '</div>' : '') +
+      '</div>';
+  }
+  function renderNest() {
+    nestLayoutBar();
+    var f = ($('#mcNestFilter').value || '').trim().toLowerCase(), singles = $('#mcNestSingles').checked;
+    var html = nestPlans.map(function (p, i) {
+      if (!singles && p.members.length < 2 && p.collection.indexOf('Selected shows') !== 0) return '';
+      if (f && p.collection.toLowerCase().indexOf(f) < 0 && !p.members.some(function (m) { return m.name.toLowerCase().indexOf(f) >= 0; })) return '';
+      return nestCard(p, i);
+    }).join('');
+    $('#mcNestList').innerHTML = html || '<p class="mc-meta">No collections of shows' + (singles ? '' : ' with two or more shows') + (f ? ' matching "' + esc(f) + '"' : '') + '.</p>';
+  }
+  /** The card's choices back into its plan (season, first special number, main show, TMDB id). */
+  function readNestCard(card) {
+    var p = nestPlans[+card.getAttribute('data-i')];
+    card.querySelectorAll('tr[data-j]').forEach(function (tr) {
+      var m = p.members[+tr.getAttribute('data-j')], v = tr.querySelector('.mc-nest-season').value, first = tr.querySelector('.mc-nest-first').value;
+      m.season = v === '' ? null : parseInt(v, 10);
+      m.firstEpisode = m.season === 0 && first !== '' ? parseInt(first, 10) : null;
+      if (tr.querySelector('.mc-nest-main').checked) p.mainItemId = m.itemId;
+    });
+    var t = card.querySelector('.mc-nest-tmdb').value.trim();
+    if (t !== (p.tmdbId || '')) { p.tmdbId = t || null; p.tmdbName = null; p.tmdbYear = null; p.checks = null; p.ready = false; }
+    return p;
+  }
+  function openNest() {
+    showModal('#mcNest');
+    $('#mcNestList').innerHTML = '<p class="mc-meta">Loading collections…</p>';
+    // shows ticked in the list become their own card first (for what the title matching doesn't catch)
+    var picked = type === 'series' ? selectedIds() : [];
+    loadLayout().then(function () {
+      nestLayoutBar();
+      return Promise.all([api('GET', 'Nest'), picked.length ? api('GET', 'Nest?collection=' + encodeURIComponent('ids:' + picked.join(','))) : Promise.resolve([])]);
+    }).then(function (r) {
+      var mine = (r[1] || []).map(function (p) { p.collection = 'Selected shows: ' + p.collection; return p; });
+      nestPlans = mine.concat(r[0] || []);
+      renderNest();
+    }).catch(function (e) { $('#mcNestList').innerHTML = '<p class="mc-meta">Could not load the collections: ' + esc(e.message) + '</p>'; });
+  }
+  $('#mcNestOpen').addEventListener('click', openNest);
+  $('#mcNestFilter').addEventListener('input', renderNest);
+  $('#mcNestSingles').addEventListener('change', renderNest);
+  $('#mcNest').addEventListener('change', function (e) {
+    var tr = e.target.closest('tr[data-j]');
+    if (tr && e.target.classList.contains('mc-nest-season')) tr.querySelector('.mc-nest-first').hidden = e.target.value !== '0';
+  });
+  $('#mcNest').addEventListener('click', function (e) {
+    if (e.target.id === 'mcNestSwitch') {
+      if (!confirm('Switch shows to Jellyfin\'s standard layout?\n\nSeasons live inside one show folder; names become\n  Title (Year)/Season 01 - Season title/Title (Year) S01E01 Episode title\n\nNothing moves now: the list just previews the new names until you Move folders / Rename files.')) return;
+      api('POST', 'Nest/Layout').then(function () { return loadLayout(); }).then(function () { renderNest(); load(); })
+        .catch(function (err) { Dashboard.alert('Could not switch: ' + err.message); });
+      return;
+    }
+    var card = e.target.closest('.mc-nest-card');
+    if (!card) return;
+    var p = readNestCard(card), status = card.querySelector('.mc-nest-status');
+    if (e.target.classList.contains('mc-nest-check')) {
+      status.textContent = 'Asking TMDB…';
+      // your choices are checked (not the proposal); TMDB's match comes back with the season checks
+      api('POST', 'Nest/Check', { collectionId: p.collectionId, tmdbId: p.tmdbId || null, members: p.members, mainItemId: p.mainItemId }).then(function (r) {
+        p.tmdbId = r.tmdbId || p.tmdbId; p.tmdbName = r.tmdbName || p.tmdbName; p.tmdbYear = r.tmdbYear || p.tmdbYear;
+        p.checks = r.checks; p.ready = r.ready;
+        if (!p.tmdbId) status.textContent = 'Not found on TMDB: type its id (themoviedb.org/tv/<id>).';
+        renderNest();
+      }).catch(function (err) { status.textContent = 'TMDB check failed: ' + err.message; });
+    } else if (e.target.classList.contains('mc-nest-apply')) {
+      var chosen = p.members.filter(function (m) { return m.season != null; });
+      if (!p.mainItemId || !chosen.some(function (m) { return m.itemId === p.mainItemId; })) { Dashboard.alert('Pick the main show (the radio button) among the shows that get a season.'); return; }
+      if (layout !== 'nested' && !confirm('The layout is still "each season as its own show": switch to Jellyfin\'s layout first (button at the top), or the shows stay separate.\n\nApply anyway?')) return;
+      var warn = !p.tmdbId ? '\n\nNo TMDB id: the show keeps its current match (season / episode titles may not fill in).'
+        : !p.ready ? '\n\nNot every season matches TMDB (or it wasn\'t checked): Jellyfin may file some episodes under the wrong number.' : '';
+      if (!confirm('Make "' + p.collection + '" one show?\n\n' + chosen.map(function (m) {
+        return '• ' + (m.season === 0 ? 'Specials from E' + (m.firstEpisode || 1) : 'Season ' + m.season) + ': ' + m.name + (m.itemId === p.mainItemId ? '  (main)' : '');
+      }).join('\n') + warn + '\n\nNothing moves yet: then select the show → 📁 Move folders, and ✏ Rename files.')) return;
+      status.textContent = 'Applying…';
+      api('POST', 'Nest/Apply', { collectionId: p.collectionId, mainItemId: p.mainItemId, members: p.members, tmdbId: p.tmdbId, tmdbName: p.tmdbName, tmdbYear: p.tmdbYear })
+        .then(function (r) {
+          p.applied = true;
+          renderNest();
+          if (r.errors && r.errors.length) Dashboard.alert('Applied with problems:\n' + r.errors.join('\n'));
+          load(); // the list shows the combined show and its pending moves
+        }).catch(function (err) { status.textContent = 'Failed: ' + err.message; });
+    }
   });
 
   // ---------------------------------------------------------------- search sources
@@ -2504,7 +2705,7 @@
       // Jellyfin's own part ("name=Movie%20Curator") stays exactly as it is; only tab / search are replaced
       var h = location.hash, q = h.indexOf('?'), s = $('#mcFilter').value.trim();
       try { sessionStorage.setItem('mcTab', type); sessionStorage.setItem('mcSearch', s); } catch (e2) { /* no storage */ }
-      var keep = (q >= 0 ? h.slice(q + 1).split('&') : []).filter(function (x) { return x && !/^(tab|search)=/.test(x); });
+      var keep = (q >= 0 ? h.slice(q + 1).split('&') : []).filter(function (x) { return x && !/^(tab|search|identify)=/.test(x); });
       keep.push('tab=' + type);
       if (s) keep.push('search=' + encodeURIComponent(s));
       history.replaceState(history.state, '', location.pathname + location.search + (q >= 0 ? h.slice(0, q) : h) + '?' + keep.join('&'));
@@ -2572,6 +2773,68 @@
     }).catch(function (e) { progress('#mcProgress', null); Dashboard.alert('Failed: ' + e.message); });
   }
   $('#mcLockSel').addEventListener('click', function () { bulkLock(true); });
+
+  // ---------------------------------------------------------------- episode screenshots (same server job as the ⋯ menu's)
+  var shots = []; // [{ itemId, title, job }] shown in the window
+  function shotLine(x) {
+    var j = x.job;
+    var text = !j ? (x.error ? 'could not start: ' + x.error : 'waiting to start')
+      : j.finished ? (j.stopped ? 'stopped · ' : 'done · ') + j.saved + ' saved, ' + j.skipped + ' kept, ' + j.errors.length + ' failed'
+      : j.done === 0 && /waiting/.test(j.current || '') ? 'queued (another show first)'
+      : j.done + ' / ' + j.total + ' · ' + (j.current || '');
+    return '<div class="mc-shot" style="padding:.45em 0;border-bottom:1px solid rgba(128,128,128,.25)"><b>' + esc(x.title) + '</b>' +
+      '<span class="mc-meta" style="display:block">' + esc(text) + '</span>' +
+      (j && j.finished && j.errors.length ? '<span class="mc-meta" style="display:block;white-space:pre-line">' + esc(j.errors.slice(0, 5).join('\n')) + '</span>' : '') + '</div>';
+  }
+  function renderShots() {
+    $('#mcShotsList').innerHTML = shots.length ? shots.map(shotLine).join('') : '<p class="mc-meta">No shows selected.</p>';
+    var running = shots.some(function (x) { return x.job && !x.job.finished; });
+    $('#mcShotsStop').hidden = !running;
+    $('#mcShotsStart').disabled = running;
+  }
+  function pollShots() {
+    var open = shots.filter(function (x) { return x.job && !x.job.finished; });
+    if (!open.length) return;
+    Promise.all(open.map(function (x) {
+      return api('GET', 'ScreenshotJobs/' + x.job.id).then(function (j) { x.job = j; }, function () { /* next round */ });
+    })).then(function () { renderShots(); setTimeout(pollShots, 1500); });
+  }
+  $('#mcShotsOpen').addEventListener('click', function () {
+    if (type !== 'series') return;
+    var ids = [];
+    selectedIds().map(planById).forEach(function (p) {
+      // a group of show folders: each show in it
+      ((p.members && p.members.length) ? p.members : [p]).forEach(function (m) {
+        if (m.itemId && ids.indexOf(m.itemId) < 0) ids.push(m.itemId), shots.push({ itemId: m.itemId, title: m.jellyfinName || m.title || p.jellyfinName });
+      });
+    });
+    var keep = shots.filter(function (x) { return (x.job && !x.job.finished) || ids.indexOf(x.itemId) >= 0; });
+    shots = keep.filter(function (x, i) { return keep.findIndex(function (y) { return y.itemId === x.itemId; }) === i; });
+    renderShots();
+    showModal('#mcShots');
+    // shows already being done (started here or from the ⋯ menu): follow them
+    api('GET', 'ScreenshotJobs').then(function (list) {
+      (list || []).forEach(function (j) {
+        var x = shots.filter(function (y) { return y.itemId === j.itemId; })[0];
+        if (x && !x.job) x.job = j;
+      });
+      renderShots();
+      pollShots();
+    }).catch(function () {});
+  });
+  $('#mcShotsStart').addEventListener('click', function () {
+    var todo = shots.filter(function (x) { return !x.job || x.job.finished; });
+    if (!todo.length) return;
+    var mode = $('#mcShotsMode').value, pct = parseFloat($('#mcShotsPct').value) || 10;
+    if (mode === 'all' && !confirm('Replace the image of every episode in ' + todo.length + ' show(s) with a screenshot?')) return;
+    todo.forEach(function (x) { x.job = null; x.error = null; });
+    Promise.all(todo.map(function (x) {
+      return api('POST', 'ScreenshotJobs', { itemId: x.itemId, percent: pct, mode: mode }).then(function (j) { x.job = j; }, function (e) { x.error = e.message; });
+    })).then(function () { renderShots(); pollShots(); });
+  });
+  $('#mcShotsStop').addEventListener('click', function () {
+    shots.forEach(function (x) { if (x.job && !x.job.finished) api('POST', 'ScreenshotJobs/' + x.job.id + '/Stop').catch(function () {}); });
+  });
   $('#mcCombine').addEventListener('click', function () {
     var rows = selectedIds().map(planById);
     if (collectionMode()) {
@@ -2707,6 +2970,16 @@
   $('#mcHistUndoLast').addEventListener('click', function () {
     if (!confirm('Undo the most recent folder change?')) return;
     runFolderJob('FolderJobs/Undo', 'Undo');
+  });
+  $('#mcHistClear').addEventListener('click', function () {
+    var n = history.length;
+    if (!n) { Dashboard.alert('The history is already empty.'); return; }
+    if (!confirm('Clear the whole history (' + n + ' entr' + (n === 1 ? 'y' : 'ies') + ')?\n\nNothing in it can be undone or rewound afterwards. ' +
+        'Your files and folders stay exactly as they are now.')) return;
+    api('POST', 'History/Clear').then(function (removed) {
+      loadHistory();
+      Dashboard.alert('History cleared (' + removed + ' change log' + (removed === 1 ? '' : 's') + ' removed).');
+    }).catch(function (e) { Dashboard.alert('Could not clear the history: ' + e.message); });
   });
   $('#mcHistList').addEventListener('click', function (e) {
     var rowEl = e.target.closest('[data-hist]');
@@ -2979,6 +3252,10 @@
     renderFilterMenu();
     // &tab= / &search= from the URL
     var ps = urlParams(), wantTab = ps.get('tab');
+    try {
+      pendingIdentify = ps.get('identify') || sessionStorage.getItem('mcIdentify');
+      sessionStorage.removeItem('mcIdentify');
+    } catch (e) { pendingIdentify = ps.get('identify'); }
     if (ps.has('search')) $('#mcFilter').value = ps.get('search');
     if ((wantTab === 'movies' || wantTab === 'series') && wantTab !== type) { setType(wantTab); return; } // loads the tab
     saveUrl();
