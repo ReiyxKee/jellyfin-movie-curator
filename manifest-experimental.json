@@ -3,6 +3,14 @@
     "guid": "7c3f2a6e-5d1b-4e8f-9a40-2b6d8e1f0c93",
     "versions": [
       {
+        "version": "1.2.0.0",
+        "changelog": "- Option to set image to None. added season adjust + rename on apply\n- Added per movie metadata fetcher (web only) & per episode thumbnail fetcher\n- Made source entry dynamic\n- fixed the batch tool bug\n- Fixed batch action identify bug\n- Added update button + local iterates",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/ReiyxKee/jellyfin-movie-curator/releases/download/v1.2.0/movie-curator_1.2.0.zip",
+        "checksum": "d54a1c657b36e7ffcd52aa6463cad4ac",
+        "timestamp": "2026-12-09T09:44:31Z"
+      },
+      {
         "version": "1.1.0.18",
         "changelog": "[experimental] - Grouped shows: titled season folders 'S#. title', episodes 'title - 01', season.nfo'\n- Refresh only the touched rows; search waits for typing to pause\n- Rename files keeps season folders for grouped shows; clean season names",
         "targetAbi": "10.11.0.0",

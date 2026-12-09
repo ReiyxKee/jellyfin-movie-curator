@@ -1,1 +1,20 @@
-[]
+[
+  {
+    "guid": "7c3f2a6e-5d1b-4e8f-9a40-2b6d8e1f0c93",
+    "versions": [
+      {
+        "version": "1.2.0.0",
+        "changelog": "- Option to set image to None. added season adjust + rename on apply\n- Added per movie metadata fetcher (web only) & per episode thumbnail fetcher\n- Made source entry dynamic\n- fixed the batch tool bug\n- Fixed batch action identify bug\n- Added update button + local iterates",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/ReiyxKee/jellyfin-movie-curator/releases/download/v1.2.0/movie-curator_1.2.0.zip",
+        "checksum": "d54a1c657b36e7ffcd52aa6463cad4ac",
+        "timestamp": "2026-12-09T09:44:31Z"
+      }
+    ],
+    "name": "Movie Curator",
+    "description": "Organize movies and series into clean, consistently named folders (templates + regex rules), fix wrong matches (search & pick or suggestions, any metadata source), lock items against batch refreshes, and keep identifications in locked NFO files. Preview first, undo anytime.",
+    "overview": "Organize movie & series folders, fix matches, lock and keep identifications",
+    "owner": "Reiyx",
+    "category": "General"
+  }
+]
